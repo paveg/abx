@@ -91,6 +91,18 @@ pub enum Change {
     Absent,
 }
 
+impl Change {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Change::Added => "added",
+            Change::Updated => "updated",
+            Change::Unchanged => "unchanged",
+            Change::Removed => "removed",
+            Change::Absent => "absent",
+        }
+    }
+}
+
 /// A loaded config. Edits change both `abbrs` and the TOML document; `save` writes the document.
 pub struct Config {
     pub path: PathBuf,

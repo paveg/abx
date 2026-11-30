@@ -414,11 +414,7 @@ fn finish_mutation(
     emit(json, &report, || {
         let mut out = String::new();
         for r in &report.results {
-            let change = serde_json::to_value(r.change)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_default();
-            let _ = write!(out, "{change} {} ({})", r.key, r.scope.as_str());
+            let _ = write!(out, "{} {} ({})", r.change.as_str(), r.key, r.scope.as_str());
             if let Some(e) = &r.expand {
                 let _ = write!(out, ": {}", e.replace('\n', "\\n"));
             }
