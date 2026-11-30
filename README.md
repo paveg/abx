@@ -33,6 +33,8 @@ release.
 brew install paveg/tap/abx
 ```
 
+The cask installs the `abx` from the [release archive](#release-archive) for your system.
+
 ### Nix
 
 Run abx from the flake, or install it into your profile:
@@ -75,7 +77,8 @@ cargo install --git https://github.com/paveg/abx
 Each [release](https://github.com/paveg/abx/releases) has a `.tar.gz` for Linux (static, x86_64
 and arm64) and macOS (x86_64 and arm64), and a checksums file. An archive holds `abx`,
 `abx.plugin.zsh`, `README.md` and `LICENSE`. Put `abx` in a directory on your `PATH`, or unpack
-the archive anywhere and source its `abx.plugin.zsh`, which finds the `abx` next to it.
+the archive anywhere and source its `abx.plugin.zsh`, which finds the `abx` next to it. The macOS
+`abx` needs macOS 11 or later on Apple silicon, and macOS 10.12 or later on Intel.
 
 Each archive carries build provenance from the release workflow. Check one with
 `gh attestation verify abx_X.Y.Z_linux_amd64.tar.gz -R paveg/abx`.

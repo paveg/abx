@@ -84,7 +84,7 @@ jobs:
           path: dist/*_darwin_*.tar.gz
           retention-days: 3
 
-  # The macOS binaries are cross-linked on Linux without the macOS SDK. Run one on a Mac.
+  # The macOS binaries are cross-linked on Linux without the macOS SDK. Run both on a Mac.
   goreleaser-macos:
     name: snapshot archive on macOS
     needs: goreleaser
@@ -93,13 +93,28 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: darwin-archives
-      - name: Unpack the arm64 archive and load its plugin
+      - name: Install Rosetta, which runs the x86_64 binary
+        run: arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+      - name: Check each archive's minimum macOS, run its abx and load its plugin
         run: |
-          mkdir archive
-          tar -xzf ./*_darwin_arm64.tar.gz -C archive
-          archive/abx --version
-          HOME=$PWD XDG_CACHE_HOME=$PWD/cache PATH=/usr/bin:/bin \
-            zsh -fc 'source archive/abx.plugin.zsh && (( ${+functions[_abx_expand]} ))'
+          check() {
+            mkdir "$1"
+            tar -xzf ./*_darwin_"$1".tar.gz -C "$1"
+            # otool prints the minimum as "minos" in LC_BUILD_VERSION, and as "version" in the
+            # LC_VERSION_MIN_MACOSX that a binary for macOS before 10.14 has instead.
+            minos=$(otool -l "$1/abx" | awk '/cmd LC_(BUILD_VERSION|VERSION_MIN_MACOSX)$/ {f = 1}
+              f && ($1 == "minos" || $1 == "version") {print $2; exit}')
+            echo "$1: abx needs macOS $minos"
+            if [ "$minos" != "$2" ]; then
+              echo "::error::$1: abx needs macOS $minos, not $2"
+              exit 1
+            fi
+            "$1/abx" --version
+            HOME=$PWD XDG_CACHE_HOME=$PWD/cache-$1 PATH=/usr/bin:/bin \
+              zsh -fc "source $1/abx.plugin.zsh && (( \${+functions[_abx_expand]} ))"
+          }
+          check arm64 11.0
+          check amd64 10.12
 
   nix:
     name: nix build and flake check

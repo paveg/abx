@@ -15,6 +15,9 @@ builds:
     flags:
       - --release
       - --locked
+    env:
+      # rustc's default minimum macOS for each target. Without it, zig links for macOS 13.
+      - MACOSX_DEPLOYMENT_TARGET={{ if eq .Arch "arm64" }}11.0{{ else }}10.12{{ end }}
     mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:

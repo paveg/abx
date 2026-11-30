@@ -96,8 +96,11 @@ non-prerelease release, checks it with `gh attestation verify` against this repo
 `release.yml` and the release tag, and commits it. Run that workflow by hand to publish sooner.
 
 Every action is pinned to a commit SHA with its version in a comment; Dependabot updates both.
-Every PR runs `goreleaser check`, a snapshot build, the snapshot's arm64 binary on macOS, and
-`nix flake check`, once with builds and once for all systems without.
+Every PR runs `goreleaser check`, a snapshot build, and `nix flake check`, once with builds and
+once for all systems without. A macOS job runs both snapshot macOS binaries, the x86_64 one under
+Rosetta. It also checks that each binary's minimum macOS is rustc's default for its target: 11.0
+on arm64 and 10.12 on x86_64. `.goreleaser.yaml` sets `MACOSX_DEPLOYMENT_TARGET` to those
+versions, because zig would otherwise link for macOS 13.
 
 ## Config schema
 
