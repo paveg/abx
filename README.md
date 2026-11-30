@@ -60,9 +60,11 @@ programs.abx = {
 
 The module loads abx in `.zshrc` after the default `initContent` and before
 zsh-syntax-highlighting, so skip `abx setup --write`. `settings` becomes a read-only
-`~/.config/abx/config.toml`, checked at build time, and `abx add` cannot edit it. Leave
-`settings` out to keep a config that `abx add` edits. After `home-manager switch` changes abx or
-`settings`, the next new shell rebuilds the cache, and open shells reload it at their next prompt.
+`abx/config.toml` under `xdg.configHome`, checked at build time, and `abx add` cannot edit it.
+The module exports `ABX_CONFIG` with that path in `.zshrc`, so abx reads it whatever
+`XDG_CONFIG_HOME` holds. Leave `settings` out to keep a config that `abx add` edits. After
+`home-manager switch` changes abx or `settings`, the next new shell rebuilds the cache, and open
+shells load that cache at their next prompt.
 `homeManagerModules.default` is the same module.
 
 ### Cargo

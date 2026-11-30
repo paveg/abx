@@ -10,6 +10,7 @@ self:
 let
   cfg = config.programs.abx;
   toml = pkgs.formats.toml { };
+  configFile = "${config.xdg.configHome}/abx/config.toml";
 in
 {
   options.programs.abx = {
@@ -36,10 +37,11 @@ in
         }
       '';
       description = ''
-        The abx config, written to {file}`$XDG_CONFIG_HOME/abx/config.toml` and checked with
-        `abx check` at build time. See <https://github.com/paveg/abx#configuration>.
-        The file is in the Nix store, so `abx add` and `abx rm` cannot edit it. Leave this
-        empty to keep a config that abx edits.
+        The abx config, written to {file}`abx/config.toml` under `xdg.configHome` and checked
+        with `abx check` at build time. The zsh integration exports `ABX_CONFIG` with that path,
+        so the shell reads this file whatever `XDG_CONFIG_HOME` or `ABX_CONFIG` it has. See
+        <https://github.com/paveg/abx#configuration>. The file is in the Nix store, so `abx add`
+        and `abx rm` cannot edit it. Leave this empty to keep a config that abx edits.
       '';
     };
 
@@ -62,7 +64,10 @@ in
     # No activation step rebuilds the cache. A new shell rebuilds it when the abx on PATH or the
     # config file is another file than the one that built it.
     programs.zsh.initContent = lib.mkIf cfg.enableZshIntegration (
-      lib.mkOrder 1190 "source ${cfg.package}/share/zsh/plugins/abx/abx.plugin.zsh"
+      lib.mkOrder 1190 (
+        lib.optionalString (cfg.settings != { }) "export ABX_CONFIG=${lib.escapeShellArg configFile}\n"
+        + "source ${cfg.package}/share/zsh/plugins/abx/abx.plugin.zsh"
+      )
     );
   };
 }
