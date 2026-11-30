@@ -82,7 +82,10 @@ const WIDGETS: &str = r##"
       return 1
     fi
     # zsh's own lexer: the last word differs from $w inside a quote or after an escaped blank.
-    [[ ${${(z)LBUFFER}[-1]} == "$w" ]] || return 1
+    # Assign to an array first: a one-word ${(z)...} nested in ${...[-1]} is a scalar, so it would index a character.
+    local -a lex
+    lex=(${(z)LBUFFER})
+    [[ ${lex[-1]} == "$w" ]] || return 1
     LBUFFER=$pre$v
     (( m )) || return 0
     RBUFFER=$r$RBUFFER
