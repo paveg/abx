@@ -167,7 +167,9 @@ t_line() {
   t_expect "$1" "${@[3,-1]}"
 }
 
-if ! zpty abx "${(q)commands[zsh]:-zsh} -d -i"; then
+# exec: otherwise a forked copy of this script waits on zsh and, when zpty -d ends it, runs the
+# EXIT trap above, which deletes $T under the tests that follow.
+if ! zpty abx "exec ${(q)commands[zsh]:-zsh} -d -i"; then
   print -r -- "Bail out! cannot start zsh under zpty"
   exit 1
 fi

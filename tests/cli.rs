@@ -945,6 +945,21 @@ fn set_mtime(path: &Path, ago_secs: u64) {
     fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
 }
 
+/// Runs a binary this test just copied. While fs::copy holds the copy open for writing, another
+/// test thread may fork; the child keeps that descriptor until it execs, and running the copy
+/// meanwhile fails with ETXTBSY on Linux. The window closes within milliseconds.
+fn output_of_fresh_copy(mut cmd: Command) -> Output {
+    for _ in 0..100 {
+        match cmd.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            out => return out.unwrap(),
+        }
+    }
+    panic!("the copied binary stayed busy for a second")
+}
+
 #[test]
 fn doctor_judges_the_cache_by_the_binary_it_records() {
     let env = Env::new();
@@ -953,7 +968,7 @@ fn doctor_judges_the_cache_by_the_binary_it_records() {
     let copy = env.dir.path().join("other-bin/abx");
     fs::create_dir_all(copy.parent().unwrap()).unwrap();
     fs::copy(env!("CARGO_BIN_EXE_abx"), &copy).unwrap();
-    let out = env.cmd_of(&copy, &["init", "zsh", "--output", cache.to_str().unwrap()]).output().unwrap();
+    let out = output_of_fresh_copy(env.cmd_of(&copy, &["init", "zsh", "--output", cache.to_str().unwrap()]));
     assert!(out.status.success());
     let cache_check = |code| doctor(&env, None, code)["checks"][1].clone();
     assert_eq!(cache_check(1)["status"], "pass", "another copy of abx built an up-to-date cache");
