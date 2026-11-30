@@ -24,3 +24,16 @@ jobs:
         with:
           name: demo-gif
           path: demo/demo.gif
+
+  macos-binary:
+    name: build macOS binary
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v5
+        with:
+          name: abx-aarch64-apple-darwin
+          path: target/release/abx
