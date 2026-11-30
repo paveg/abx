@@ -1018,3 +1018,36 @@ fn doctor_warns_when_the_loading_shell_found_abx_outside_zshrc() {
     assert_eq!(r["checks"][2]["status"], "fail");
     assert!(r["checks"][2]["hint"].as_str().unwrap().contains("--write"));
 }
+
+#[test]
+fn hints_for_an_inline_abbr_array_are_fixes_that_work_for_it() {
+    let env = Env::new();
+    env.write_config("abbr = [{key=\"a\",expand=\"x\"},{key=\"a\",expand=\"y\"}]\n");
+    let hint = |args: &[&str], code: &str| {
+        let err = env.json(args, 1);
+        assert_eq!(err["error"]["code"], code, "{args:?}: {err}");
+        let out = env.run(args);
+        let hint = String::from_utf8(out.stderr).unwrap();
+        let hint = hint.lines().find_map(|l| l.strip_prefix("hint: ")).unwrap_or_default().to_owned();
+        assert!(!hint.contains("[[abbr]] table on line") && !hint.contains("--force"), "{args:?}: {hint}");
+        assert!(!hint.contains("abx rm"), "{args:?}: {hint}");
+        hint
+    };
+    assert_eq!(hint(&["ls"], "config_invalid"), "delete one of the two entries with key \"a\" on line 1");
+    env.write_config("abbr = [\n  {key=\"a\",expand=\"x\"},\n  {key=\"a\",expand=\"y\"},\n]\n");
+    assert_eq!(hint(&["ls"], "config_invalid"), "delete the entry on line 2 or the one on line 3");
+
+    env.write_config("abbr = [{key=\"gs\",expand=\"git switch\"}]\n");
+    for args in [
+        &["add", "gs", "git status"][..],
+        &["add", "gs", "git status", "--force"],
+        &["rm", "gs"],
+        &["add", "x", "y"],
+    ] {
+        assert!(hint(args, "config_unsupported").contains("[[abbr]]"), "{args:?}");
+    }
+    let out = env.run_stdin(&["--json", "import", "aliases"], "gs='git status'\n");
+    let err: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(err["error"]["code"], "config_unsupported", "{err}");
+    assert_eq!(changes(&env.json(&["add", "gs", "git switch"], 0)), [("gs".into(), "unchanged".into())]);
+}

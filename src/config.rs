@@ -154,7 +154,13 @@ pub fn parse(path: &Path, src: &str) -> Result<(AbbrSet, Options, Spans), Error>
             let (first, line) = (line_of(&first), line_of(&a.key.span()));
             let msg =
                 format!("duplicate {} key {:?}, first defined on line {first}", scope.as_str(), key.as_str());
-            let hint = format!("delete the [[abbr]] table on line {first} or the one on line {line}");
+            let hint = if !inline_abbrs(src) {
+                format!("delete the [[abbr]] table on line {first} or the one on line {line}")
+            } else if first == line {
+                format!("delete one of the two entries with key {:?} on line {line}", key.as_str())
+            } else {
+                format!("delete the entry on line {first} or the one on line {line}")
+            };
             return Err(invalid(a.key.span(), msg, Some(hint)));
         }
         abbrs.insert(scope, key, expansion);
@@ -178,6 +184,12 @@ pub fn parse(path: &Path, src: &str) -> Result<(AbbrSet, Options, Spans), Error>
         highlight_expanded: highlight(raw.options.highlight_expanded, "highlight_expanded", "bold")?,
     };
     Ok((abbrs, options, spans))
+}
+
+/// Whether the file writes its abbreviations as an `abbr = [...]` array instead of `[[abbr]]`
+/// tables. Only for an error that has already parsed `src`.
+fn inline_abbrs(src: &str) -> bool {
+    src.parse::<DocumentMut>().is_ok_and(|doc| doc.get("abbr").is_some_and(|abbr| !abbr.is_array_of_tables()))
 }
 
 /// What an edit did to one abbreviation.
@@ -235,8 +247,13 @@ impl Config {
         expansion: Expansion,
         force: bool,
     ) -> Result<Change, Error> {
+        if self.abbrs.get(scope, &key) == Some(&expansion) {
+            return Ok(Change::Unchanged);
+        }
+        // Before the conflict check: neither its hint, --force, nor `abx rm` works on a file abx
+        // cannot edit.
+        self.check_editable()?;
         let change = match self.abbrs.get(scope, &key) {
-            Some(existing) if *existing == expansion => return Ok(Change::Unchanged),
             Some(_) if !force => {
                 let conflicts = self.conflict(scope, &key, &expansion).into_iter().collect();
                 return Err(Error::Conflict { config: self.path.clone(), conflicts });
@@ -324,16 +341,21 @@ impl Config {
         }
     }
 
-    fn tables(&mut self) -> Result<&mut ArrayOfTables, Error> {
-        let path = self.path.clone();
-        self.document()?
-            .entry("abbr")
-            .or_insert(Item::ArrayOfTables(ArrayOfTables::new()))
-            .as_array_of_tables_mut()
-            .ok_or_else(|| Error::ConfigUnsupported {
-                path,
+    /// An error unless abbreviations are written as `[[abbr]]` tables, or not written yet.
+    pub fn check_editable(&mut self) -> Result<(), Error> {
+        match self.document()?.get("abbr") {
+            Some(abbr) if !abbr.is_array_of_tables() => Err(Error::ConfigUnsupported {
+                path: self.path.clone(),
                 message: "abx can only edit abbreviations written as [[abbr]] tables".to_owned(),
-            })
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    fn tables(&mut self) -> Result<&mut ArrayOfTables, Error> {
+        self.check_editable()?;
+        let tables = self.document()?.entry("abbr").or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
+        Ok(tables.as_array_of_tables_mut().expect("check_editable passed"))
     }
 }
 

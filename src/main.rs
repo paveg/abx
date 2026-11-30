@@ -432,6 +432,9 @@ fn read_input(file: Option<&Path>) -> Result<String, Error> {
 fn import(items: Vec<import::Imported>, opts: ImportOpts, json: bool, p: Paint) -> Result<(), Error> {
     let items = import::last_wins(items);
     let mut config = Config::load(config::default_path()?)?;
+    if items.iter().any(|it| config.abbrs.get(it.scope, &it.key) != Some(&it.expansion)) {
+        config.check_editable()?;
+    }
     if !opts.force {
         let conflicts: Vec<error::Conflict> =
             items.iter().filter_map(|it| config.conflict(it.scope, &it.key, &it.expansion)).collect();

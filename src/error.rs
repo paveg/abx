@@ -166,6 +166,10 @@ impl Error {
     pub fn hint(&self) -> Option<String> {
         match self {
             Error::ConfigInvalid { hint, .. } => hint.clone(),
+            Error::ConfigUnsupported { .. } => Some(
+                "edit the abbr array by hand, or rewrite each entry as an [[abbr]] table so that abx can edit it"
+                    .to_owned(),
+            ),
             Error::InvalidKey { input, error } => error.hint(input),
             Error::InvalidExpansion { input, error } => error.hint(input),
             Error::Conflict { conflicts, .. } => match conflicts.as_slice() {
