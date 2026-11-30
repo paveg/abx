@@ -33,7 +33,7 @@ struct Cli {
     /// Print one JSON document on stdout, errors included
     #[arg(long, global = true)]
     json: bool,
-    /// Color human output: auto (on a terminal, unless NO_COLOR is set), always or never. Goes
+    /// Color human output: auto (on a terminal, unless NO_COLOR is non-empty), always or never. Goes
     /// before the command
     #[arg(long, value_name = "WHEN", default_value = "auto")]
     color: ui::ColorChoice,

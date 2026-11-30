@@ -1076,3 +1076,12 @@ fn carets_line_up_under_wide_characters() {
     env.json(&["add", "gs", "b"], 0);
     assert_eq!(env.human(&["ls"], 0).0, "command\n  gs    b\n  日本  a\n");
 }
+
+#[test]
+fn help_says_an_empty_no_color_counts_as_unset() {
+    let env = Env::new();
+    let (help, _) = env.human(&["--help"], 0);
+    assert!(help.contains("unless NO_COLOR is non-empty"), "{help}");
+    let readme = include_str!("../README.md");
+    assert!(readme.contains("unless `NO_COLOR` is non-empty"), "README.md says otherwise");
+}
