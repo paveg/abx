@@ -1,0 +1,382 @@
+//! The config file: where it lives, how it parses into an [`AbbrSet`], and edits that keep the
+//! user's comments and formatting.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_spanned::Spanned;
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
+
+use crate::abbr::{AbbrSet, Expansion, Key, Scope};
+use crate::error::{Conflict, Error};
+
+/// The config file format. `abx schema` prints the JSON Schema of this type.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "abx config")]
+pub struct RawConfig {
+    /// Abbreviations, one `[[abbr]]` table each.
+    #[serde(default)]
+    abbr: Vec<RawAbbr>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RawAbbr {
+    /// The word to type. Must be non-empty and contain no whitespace, no control characters, and
+    /// none of ; | & ( ) < > ' " ` \
+    #[schemars(with = "String", length(min = 1))]
+    key: Spanned<String>,
+    /// The text that replaces the key. The first lone % marks where the cursor lands; %% is a
+    /// literal %.
+    #[schemars(with = "String")]
+    expand: Spanned<String>,
+    /// Expand anywhere on the line instead of only in command position.
+    #[serde(default)]
+    global: bool,
+}
+
+/// `$ABX_CONFIG`, else `$XDG_CONFIG_HOME/abx/config.toml`, else `~/.config/abx/config.toml`.
+pub fn default_path() -> Result<PathBuf, Error> {
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let path = if let Some(p) = var("ABX_CONFIG") {
+        p
+    } else if let Some(dir) = var("XDG_CONFIG_HOME").filter(|d| d.is_absolute()) {
+        dir.join("abx/config.toml")
+    } else {
+        var("HOME").ok_or(Error::NoConfigPath)?.join(".config/abx/config.toml")
+    };
+    std::path::absolute(&path).map_err(|source| Error::Io { path, source })
+}
+
+/// Parse config text. `path` only labels errors.
+pub fn parse(path: &Path, src: &str) -> Result<AbbrSet, Error> {
+    let line_of = |offset: usize| src[..offset].matches('\n').count() + 1;
+    let raw: RawConfig = toml_edit::de::from_str(src).map_err(|e| Error::ConfigSyntax {
+        path: path.to_owned(),
+        line: e.span().map(|s| line_of(s.start)),
+        message: e.message().to_owned(),
+    })?;
+    let invalid = |line, message| Error::ConfigInvalid { path: path.to_owned(), line, message };
+    let mut abbrs = AbbrSet::default();
+    let mut first_line = HashMap::new();
+    for a in raw.abbr {
+        let line = line_of(a.key.span().start);
+        let key = Key::parse(a.key.get_ref())
+            .map_err(|e| invalid(line, format!("{e}: {:?}", a.key.get_ref())))?;
+        let expansion = Expansion::parse(a.expand.get_ref())
+            .map_err(|e| invalid(line_of(a.expand.span().start), format!("{key}: {e}")))?;
+        let scope = Scope::from_global(a.global);
+        if let Some(first) = first_line.insert((scope, key.clone()), line) {
+            let msg = format!("duplicate {} key {key:?}, first defined on line {first}", scope.as_str());
+            return Err(invalid(line, msg));
+        }
+        abbrs.insert(scope, key, expansion);
+    }
+    Ok(abbrs)
+}
+
+/// What an edit did to one abbreviation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Change {
+    Added,
+    Updated,
+    Unchanged,
+    Removed,
+    Absent,
+}
+
+/// A loaded config. Edits change both `abbrs` and the TOML document; `save` writes the document.
+pub struct Config {
+    pub path: PathBuf,
+    pub abbrs: AbbrSet,
+    src: String,
+    doc: Option<DocumentMut>,
+}
+
+impl Config {
+    /// Load and validate. A missing file is an empty config.
+    pub fn load(path: PathBuf) -> Result<Config, Error> {
+        let src = match fs::read_to_string(&path) {
+            Ok(src) => src,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(source) => return Err(Error::Io { path, source }),
+        };
+        let abbrs = parse(&path, &src)?;
+        Ok(Config { path, abbrs, src, doc: None })
+    }
+
+    /// Make `key` expand to `expansion` in `scope`. A different existing expansion is a conflict
+    /// unless `force` is set.
+    pub fn put(&mut self, scope: Scope, key: Key, expansion: Expansion, force: bool) -> Result<Change, Error> {
+        let change = match self.abbrs.get(scope, &key) {
+            Some(existing) if *existing == expansion => return Ok(Change::Unchanged),
+            Some(existing) if !force => {
+                return Err(Error::Conflict(vec![Conflict {
+                    scope,
+                    key: key.to_string(),
+                    existing: existing.to_raw(),
+                    requested: expansion.to_raw(),
+                }]));
+            }
+            Some(_) => Change::Updated,
+            None => Change::Added,
+        };
+        let blank_file = self.src.trim().is_empty();
+        let tables = self.tables()?;
+        let raw = expansion.to_raw();
+        match position(tables, scope, &key) {
+            Some(i) => {
+                let item = &mut tables.get_mut(i).expect("position is in bounds")["expand"];
+                let decor = item.as_value().map(|v| v.decor().clone()).unwrap_or_default();
+                *item = value(raw);
+                if let Some(v) = item.as_value_mut() {
+                    *v.decor_mut() = decor;
+                }
+            }
+            None => {
+                let mut t = Table::new();
+                t["key"] = value(key.as_str());
+                t["expand"] = value(raw);
+                if scope == Scope::Global {
+                    t["global"] = value(true);
+                }
+                if !(tables.is_empty() && blank_file) {
+                    t.decor_mut().set_prefix("\n");
+                }
+                tables.push(t);
+            }
+        }
+        self.abbrs.insert(scope, key, expansion);
+        Ok(change)
+    }
+
+    pub fn remove(&mut self, scope: Scope, key: &Key) -> Result<Change, Error> {
+        if self.abbrs.get(scope, key).is_none() {
+            return Ok(Change::Absent);
+        }
+        let tables = self.tables()?;
+        let i = position(tables, scope, key).expect("parsed config and document agree");
+        tables.remove(i);
+        self.abbrs.remove(scope, key);
+        Ok(Change::Removed)
+    }
+
+    /// Write the edited document. Does nothing when no edit changed anything.
+    pub fn save(&self) -> Result<(), Error> {
+        let Some(doc) = &self.doc else { return Ok(()) };
+        write_atomic(&self.path, doc.to_string().as_bytes())
+            .map_err(|source| Error::Io { path: self.path.clone(), source })
+    }
+
+    fn tables(&mut self) -> Result<&mut ArrayOfTables, Error> {
+        let Config { path, src, doc, .. } = self;
+        let doc = match doc {
+            Some(doc) => doc,
+            None => doc.insert(src.parse().map_err(|e: toml_edit::TomlError| Error::ConfigSyntax {
+                path: path.clone(),
+                line: None,
+                message: e.message().to_owned(),
+            })?),
+        };
+        doc.entry("abbr")
+            .or_insert(Item::ArrayOfTables(ArrayOfTables::new()))
+            .as_array_of_tables_mut()
+            .ok_or_else(|| Error::ConfigUnsupported {
+                path: path.clone(),
+                message: "abx can only edit abbreviations written as [[abbr]] tables".to_owned(),
+            })
+    }
+}
+
+fn position(tables: &ArrayOfTables, scope: Scope, key: &Key) -> Option<usize> {
+    tables.iter().position(|t| {
+        t.get("key").and_then(Item::as_str) == Some(key.as_str())
+            && Scope::from_global(t.get("global").and_then(Item::as_bool).unwrap_or(false)) == scope
+    })
+}
+
+/// Replace `path` with `contents` in one rename, so readers never see a partial file. Writes
+/// through a symlink to its target, so dotfile managers keep their links, and keeps the target's
+/// permissions.
+pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let name = target.file_name().ok_or_else(|| io::Error::other("path has no file name"))?;
+    let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id()));
+    let write = || {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(contents)?;
+        if let Ok(meta) = fs::metadata(&target) {
+            file.set_permissions(meta.permissions())?;
+        }
+        file.sync_all()?;
+        fs::rename(&tmp, &target)
+    };
+    write().inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_str(src: &str) -> Result<AbbrSet, Error> {
+        parse(Path::new("config.toml"), src)
+    }
+
+    fn key(s: &str) -> Key {
+        Key::parse(s).unwrap()
+    }
+
+    #[test]
+    fn parses_scopes_and_cursor_markers() {
+        let set = parse_str(
+            r#"
+[[abbr]]
+key = "gs"
+expand = "git status"
+
+[[abbr]]
+key = "gcm"
+expand = "git commit -m \"%\""
+
+[[abbr]]
+key = "G"
+expand = "| grep"
+global = true
+"#,
+        )
+        .unwrap();
+        assert_eq!(set.get(Scope::Command, &key("gs")).unwrap().text(), "git status");
+        assert_eq!(set.get(Scope::Command, &key("gcm")).unwrap().split(), ("git commit -m \"", "\""));
+        assert_eq!(set.get(Scope::Global, &key("G")).unwrap().text(), "| grep");
+        assert!(set.get(Scope::Command, &key("G")).is_none());
+    }
+
+    #[test]
+    fn empty_and_comment_only_files_are_empty_configs() {
+        assert_eq!(parse_str("").unwrap().len(), 0);
+        assert_eq!(parse_str("# nothing yet\n").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn duplicate_key_in_one_scope_names_both_lines() {
+        let src = "[[abbr]]\nkey = \"gs\"\nexpand = \"a\"\n\n[[abbr]]\nkey = \"gs\"\nexpand = \"b\"\n";
+        let err = parse_str(src).unwrap_err();
+        assert_eq!(err.code(), "config_invalid");
+        assert_eq!(err.line(), Some(6));
+        assert!(err.message().contains("line 2"), "{err}");
+    }
+
+    #[test]
+    fn same_key_in_both_scopes_is_allowed() {
+        let src = "[[abbr]]\nkey = \"x\"\nexpand = \"a\"\n[[abbr]]\nkey = \"x\"\nexpand = \"b\"\nglobal = true\n";
+        assert_eq!(parse_str(src).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn invalid_key_and_expansion_report_their_line() {
+        let err = parse_str("[[abbr]]\nkey = \"g s\"\nexpand = \"x\"\n").unwrap_err();
+        assert_eq!((err.code(), err.line()), ("config_invalid", Some(2)));
+        let err = parse_str("[[abbr]]\nkey = \"d\"\nexpand = \"date +%Y-%m\"\n").unwrap_err();
+        assert_eq!((err.code(), err.line()), ("config_invalid", Some(3)));
+    }
+
+    #[test]
+    fn unknown_fields_and_bad_toml_are_syntax_errors_with_lines() {
+        let err = parse_str("[[abbr]]\nkey = \"gs\"\nexpnd = \"x\"\n").unwrap_err();
+        assert_eq!(err.code(), "config_syntax");
+        assert!(err.line().is_some(), "{err}");
+        let err = parse_str("[[abbr]]\nkey = \n").unwrap_err();
+        assert_eq!((err.code(), err.line()), ("config_syntax", Some(2)));
+    }
+
+    fn config(src: &str) -> Config {
+        let path = PathBuf::from("config.toml");
+        Config { abbrs: parse(&path, src).unwrap(), path, src: src.to_owned(), doc: None }
+    }
+
+    fn rendered(c: &Config) -> String {
+        c.doc.as_ref().map(|d| d.to_string()).unwrap_or_else(|| c.src.clone())
+    }
+
+    #[test]
+    fn put_appends_a_table_and_keeps_comments() {
+        let mut c = config("# my abbreviations\n[[abbr]]\nkey = \"gs\" # status\nexpand = \"git status\"\n");
+        let change = c.put(Scope::Global, key("G"), Expansion::parse("| grep").unwrap(), false).unwrap();
+        assert_eq!(change, Change::Added);
+        let out = rendered(&c);
+        assert!(out.starts_with("# my abbreviations\n[[abbr]]\nkey = \"gs\" # status\n"), "{out}");
+        assert_eq!(parse_str(&out).unwrap(), c.abbrs);
+        assert!(c.abbrs.get(Scope::Global, &key("G")).is_some());
+    }
+
+    #[test]
+    fn put_is_idempotent_and_conflicts_without_force() {
+        let mut c = config("[[abbr]]\nkey = \"gs\"\nexpand = \"git status\"\n");
+        let same = Expansion::parse("git status").unwrap();
+        assert_eq!(c.put(Scope::Command, key("gs"), same, false).unwrap(), Change::Unchanged);
+        assert!(c.doc.is_none(), "an unchanged put must not touch the document");
+        let other = Expansion::parse("git switch").unwrap();
+        let err = c.put(Scope::Command, key("gs"), other.clone(), false).unwrap_err();
+        assert_eq!(err.code(), "conflict");
+        assert_eq!(c.put(Scope::Command, key("gs"), other, true).unwrap(), Change::Updated);
+        assert_eq!(rendered(&c), "[[abbr]]\nkey = \"gs\"\nexpand = \"git switch\"\n");
+    }
+
+    #[test]
+    fn force_update_keeps_trailing_comment() {
+        let mut c = config("[[abbr]]\nkey = \"gs\"\nexpand = \"git status\" # keep me\n");
+        c.put(Scope::Command, key("gs"), Expansion::parse("git switch").unwrap(), true).unwrap();
+        assert_eq!(rendered(&c), "[[abbr]]\nkey = \"gs\"\nexpand = \"git switch\" # keep me\n");
+    }
+
+    #[test]
+    fn remove_deletes_only_the_matching_scope() {
+        let src = "[[abbr]]\nkey = \"x\"\nexpand = \"a\"\n\n[[abbr]]\nkey = \"x\"\nexpand = \"b\"\nglobal = true\n";
+        let mut c = config(src);
+        assert_eq!(c.remove(Scope::Global, &key("x")).unwrap(), Change::Removed);
+        assert_eq!(c.remove(Scope::Global, &key("x")).unwrap(), Change::Absent);
+        let out = rendered(&c);
+        let set = parse_str(&out).unwrap();
+        assert_eq!(set.len(), 1);
+        assert_eq!(set.get(Scope::Command, &key("x")).unwrap().text(), "a");
+    }
+
+    #[test]
+    fn special_characters_round_trip_through_the_file() {
+        let mut c = config("");
+        let raw = "echo '$HOME' \"`x`\" \\ \n 100%% done %";
+        c.put(Scope::Command, key("e"), Expansion::parse(raw).unwrap(), false).unwrap();
+        let set = parse_str(&rendered(&c)).unwrap();
+        assert_eq!(set.get(Scope::Command, &key("e")).unwrap().to_raw(), raw);
+    }
+
+    #[test]
+    fn inline_abbr_array_is_readable_but_not_editable() {
+        let mut c = config("abbr = [{ key = \"gs\", expand = \"git status\" }]\n");
+        assert_eq!(c.abbrs.len(), 1);
+        let err = c.put(Scope::Command, key("x"), Expansion::parse("y").unwrap(), false).unwrap_err();
+        assert_eq!(err.code(), "config_unsupported");
+    }
+
+    #[test]
+    fn write_atomic_writes_through_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.toml");
+        let link = dir.path().join("link.toml");
+        fs::write(&real, "old").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_atomic(&link, b"new").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+    }
+}
