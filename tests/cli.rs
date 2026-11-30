@@ -611,6 +611,33 @@ fn set_mode(path: &Path, mode: u32) {
 }
 
 #[test]
+fn comments_and_aliases_do_not_count_as_the_loader() {
+    let env = Env::new();
+    let zshrc = env.dir.path().join(".zshrc");
+    for text in [
+        "alias r=\"abx init zsh\"\n",
+        "x=1 # TODO: abx init zsh\n",
+        "  # eval \"$(abx init zsh)\"\n",
+        "# >>> abx >>>\n# eval \"$(abx init zsh)\"\n  # source x\n\n# <<< abx <<<\n",
+    ] {
+        fs::write(&zshrc, text).unwrap();
+        assert_eq!(env.json(&["setup"], 0)["zshrc"]["loader"], "missing", "{text}");
+        let r = doctor(&env, None, 1);
+        assert_eq!(statuses(&r)[2], ("zshrc".to_owned(), "fail".to_owned()), "{text}");
+    }
+    assert_eq!(env.json(&["setup", "--write"], 0)["zshrc"]["loader"], "updated");
+    assert_eq!(fs::read_to_string(&zshrc).unwrap(), block(&env), "--write revives a commented-out block");
+
+    for text in [
+        "[[ -o interactive ]] && eval \"$(abx init zsh)\" # load abx\n",
+        "# >>> abx >>>\nsource old\n# <<< abx <<<\n",
+    ] {
+        fs::write(&zshrc, text).unwrap();
+        assert_eq!(env.json(&["setup"], 0)["zshrc"]["loader"], "present", "{text}");
+    }
+}
+
+#[test]
 fn setup_write_changes_zshrc_in_place() {
     let env = Env::new();
     let zshrc = env.dir.path().join(".zshrc");

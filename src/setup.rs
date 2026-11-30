@@ -130,14 +130,14 @@ pub fn setup(write: bool, json: bool, p: Paint) -> Result<(), Error> {
     let text = zshrc_text.unwrap_or_default();
     // The edit is the text that replaces .zshrc from a byte offset to its end.
     let (state, edit) = match zshrc::find_loader(&text) {
-        Some(l) if !write || !l.managed || text[l.span.clone()] == *block.as_bytes() => {
+        Some(l) if l.live && (!write || !l.managed || text[l.span.clone()] == *block.as_bytes()) => {
             (LoaderState::Present, None)
         }
-        None if !write => (LoaderState::Missing, None),
-        Some(l) => {
+        Some(l) if write && l.managed => {
             (LoaderState::Updated, Some((l.span.start, [block.as_bytes(), &text[l.span.end..]].concat())))
         }
-        None => {
+        _ if !write => (LoaderState::Missing, None),
+        _ => {
             let sep: &[u8] = match text.as_slice() {
                 [] => b"",
                 [.., b'\n'] => b"\n",
@@ -316,7 +316,7 @@ pub fn doctor(json: bool, p: Paint) -> ExitCode {
         Some(Err(e)) => (None, Some(e)),
         None => (None, None),
     };
-    let loader = zshrc_text.as_deref().and_then(zshrc::find_loader);
+    let loader = zshrc_text.as_deref().and_then(zshrc::find_loader).filter(|l| l.live);
     let setup_hint = Some("run `abx setup --write` to add the loader".to_owned());
     checks.push(match (&zshrc, &loader) {
         (None, _) => Check::new("zshrc", Status::Fail, Error::NoZshrcPath.message(), None),

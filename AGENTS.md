@@ -167,7 +167,9 @@ cache as fresh, so the precmd hook reports the error once and keeps the last goo
   `unchanged`.
 - `zshrc.path` is `${ZDOTDIR:-$HOME}/.zshrc`. `zshrc.loader` is `present` (it already loads abx,
   through the marker block or a line that runs `abx init zsh`), `missing` (no loader and no
-  `--write`), `added` or `updated` (`--write` replaced an older marker block).
+  `--write`), `added` or `updated` (`--write` replaced an older or commented-out marker block).
+  Comments never count as a loader, nor does an `alias` that names `abx init zsh`, and a marker
+  block counts only when a line in it is not a comment.
 - `block` is the text that `--write` adds: the loader between `# >>> abx >>>` and
   `# <<< abx <<<`.
 - `zsh_abbr` is `null` when `${ABBR_USER_ABBREVIATIONS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/zsh-abbr/user-abbreviations}`

@@ -35,31 +35,80 @@ pub fn lines(zshrc: &[u8]) -> impl Iterator<Item = Line<'_>> {
     })
 }
 
-/// Where `.zshrc` loads abx: a marker block from `abx setup`, or else the first uncommented line
-/// that runs `abx init zsh`, such as the loader pasted from `abx init zsh --print-loader`.
+/// The simple commands on one line of shell code, each as its words with quotes removed. A
+/// comment ends the line. `;`, `&` and `|` end a command, so `&&` and `||` do too. A quote left open
+/// at the end of the line ends there.
+pub fn commands(line: &str) -> Vec<Vec<String>> {
+    let mut commands = Vec::new();
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' | '\r' => words.extend(word.take()),
+            '#' if word.is_none() => break,
+            ';' | '&' | '|' => {
+                words.extend(word.take());
+                if !words.is_empty() {
+                    commands.push(std::mem::take(&mut words));
+                }
+            }
+            '\\' => word.get_or_insert_default().extend(chars.next()),
+            '\'' | '"' | '`' => {
+                let w = word.get_or_insert_default();
+                // $'...' reads backslash escapes; a plain '...' reads none.
+                let escapes = c != '\'' || w.ends_with('$') && w.pop().is_some();
+                while let Some(q) = chars.next() {
+                    match q {
+                        _ if q == c => break,
+                        '\\' if escapes => w.extend(chars.next()),
+                        _ => w.push(q),
+                    }
+                }
+            }
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    if !words.is_empty() {
+        commands.push(words);
+    }
+    commands
+}
+
+/// Where `.zshrc` loads abx: a marker block from `abx setup`, or else the first line that runs
+/// `abx init zsh`, such as the loader pasted from `abx init zsh --print-loader`. Comments never
+/// count.
 pub struct Loader {
     pub managed: bool,
     pub span: Range<usize>,
+    /// Whether it loads abx. A marker block whose lines are all comments does not, but `abx setup
+    /// --write` still updates it in place.
+    pub live: bool,
 }
 
 pub fn find_loader(zshrc: &[u8]) -> Option<Loader> {
     let mut begin = None;
+    let mut block = None;
     for line in lines(zshrc) {
-        match line.text.trim() {
-            BEGIN => begin = Some(line.span.start),
-            END if begin.is_some() => {
-                let start = begin.unwrap_or_default();
-                return Some(Loader { managed: true, span: start..line.span.end });
+        match (line.text.trim(), &mut begin) {
+            (BEGIN, _) => begin = Some((line.span.start, false)),
+            (END, Some((start, live))) => {
+                block = Some(Loader { managed: true, span: *start..line.span.end, live: *live });
+                break;
             }
+            (_, Some((_, live))) => *live |= !commands(&line.text).is_empty(),
             _ => {}
         }
     }
+    if block.as_ref().is_some_and(|b| b.live) {
+        return block;
+    }
+    let runs_init = |words: &Vec<String>| words[0] != "alias" && words.join(" ").contains("abx init zsh");
     lines(zshrc)
-        .find(|line| {
-            let text = line.text.trim();
-            !text.starts_with('#') && text.contains("abx init zsh")
-        })
-        .map(|line| Loader { managed: false, span: line.span })
+        .find(|line| commands(&line.text).iter().any(runs_init))
+        .map(|line| Loader { managed: false, span: line.span, live: true })
+        .or(block)
 }
 
 /// Whether a `.zshrc` line can change what Space, `;`, `|` or `&` run: a `bindkey` of one of
@@ -76,17 +125,42 @@ pub fn rebinds_trigger(line: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn words(line: &str) -> Vec<String> {
+        commands(line).iter().map(|c| c.join(",")).collect()
+    }
+
+    #[test]
+    fn commands_split_on_separators_and_drop_quotes_and_comments() {
+        assert_eq!(words("a 'b c' \"d e\" f\\ g # h"), ["a,b c,d e,f g"]);
+        assert_eq!(words("[[ -o x ]] && bindkey ' ' w; y|z"), ["[[,-o,x,]]", "bindkey, ,w", "y", "z"]);
+        assert_eq!(words("echo $# ${#x} a#b '#' ''#c"), ["echo,$#,${#x},a#b,#,#c"]);
+        assert_eq!(words("bindkey $' ' x $'\\'' \"\\\"\""), ["bindkey, ,x,',\""]);
+        assert_eq!(words("  # only a comment"), Vec::<String>::new());
+        assert_eq!(words("echo 'open"), ["echo,open"]);
+    }
+
     #[test]
     fn finds_the_marker_block_before_an_unmanaged_loader() {
         let text = format!("abx init zsh --output x\n{}", block());
         let l = find_loader(text.as_bytes()).unwrap();
-        assert!(l.managed);
+        assert!(l.managed && l.live);
         assert_eq!(&text[l.span], block());
         let text = "# abx init zsh\neval \"$(abx init zsh)\"\nfoo\n";
         let l = find_loader(text.as_bytes()).unwrap();
         assert!(!l.managed);
         assert_eq!(&text[l.span], "eval \"$(abx init zsh)\"\n");
         assert!(find_loader(b"# abx init zsh\n").is_none());
+    }
+
+    #[test]
+    fn a_commented_out_block_is_found_but_does_not_load_abx() {
+        let text = format!("{BEGIN}\n# eval \"$(abx init zsh)\"\n{END}\n");
+        let l = find_loader(text.as_bytes()).unwrap();
+        assert!(l.managed && !l.live);
+        let with_line = format!("{text}abx init zsh --output x\n");
+        let l = find_loader(with_line.as_bytes()).unwrap();
+        assert!(!l.managed && l.live, "a live line wins over a dead block");
+        assert!(find_loader(b"alias r='abx init zsh'\nx=1 # abx init zsh\n").is_none());
     }
 
     #[test]
