@@ -25,6 +25,9 @@ abx does.
   only.
 - **Idempotent edits.** Adding an identical abbreviation or removing a missing one succeeds
   without writing. Config and cache writes are atomic renames.
+- **JSON ignores presentation.** `--color`, `NO_COLOR` and whether stdout is a terminal change
+  human output only. `--json` output is the same bytes either way. Human rendering lives in
+  `src/ui.rs` and in the `*_human` functions.
 
 ## Development
 
@@ -42,9 +45,11 @@ zsh -f bench/bench.zsh target/release/abx
 | `src/abbr.rs` | Domain types and the `%` cursor syntax. |
 | `src/config.rs` | Config path, TOML parsing with line numbers, format-preserving edits, atomic writes. |
 | `src/line.rs` | Word split, command position, quote detection, and `expand`. |
+| `src/error.rs` | Every user-facing error, its JSON code, its file location (`Snippet`) and its hint. |
 | `src/zsh.rs` | Quoting, the generated script, the loader. |
 | `src/import.rs` | zsh-abbr and `alias` importers. |
-| `src/main.rs` | CLI and JSON output. |
+| `src/ui.rs` | Color, status marks, and the error renderer. |
+| `src/main.rs` | CLI, JSON output, and human output for `ls` and edits. |
 | `tests/cli.rs` | Tests that run the binary. |
 | `tests/e2e/run.zsh` | zpty tests that type into a real interactive zsh. |
 
@@ -56,7 +61,8 @@ deserializes into the same type, so the schema and the parser cannot disagree.
 ## CLI contract
 
 Pass `--json` to any command. stdout then holds exactly one JSON document, on success and on
-failure. Object keys may come in any order. Arrays are ordered as stated below.
+failure. Object keys may come in any order. Arrays are ordered as stated below. `--color` has no
+effect on JSON.
 
 ### Exit codes
 

@@ -3,11 +3,11 @@ mod config;
 mod error;
 mod import;
 mod line;
+mod ui;
 mod zsh;
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -19,6 +19,7 @@ use crate::abbr::{Expansion, Key, Scope};
 use crate::config::{Change, Config};
 use crate::error::Error;
 use crate::line::Outcome;
+use crate::ui::{BOLD, KEY, Paint, Status};
 
 #[derive(Parser)]
 #[command(
@@ -30,6 +31,9 @@ struct Cli {
     /// Print one JSON document on stdout, errors included
     #[arg(long, global = true)]
     json: bool,
+    /// Color human output: auto (on a terminal, unless NO_COLOR is set), always or never
+    #[arg(long, global = true, value_name = "WHEN", default_value = "auto")]
+    color: ui::ColorChoice,
     #[command(subcommand)]
     command: Cmd,
 }
@@ -123,42 +127,33 @@ fn main() -> ExitCode {
     let json = std::env::args_os().skip(1).any(|a| a == "--json");
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(e) if !e.use_stderr() => {
-            let _ = e.print();
-            return ExitCode::SUCCESS;
-        }
-        Err(e) => {
-            if json {
-                let message = e.render().to_string();
-                write_stdout(&to_json(&json!({"error": {"code": "usage", "message": message.trim_end()}})));
-            } else {
-                let _ = e.print();
-            }
-            return ExitCode::from(2);
-        }
+        Err(e) => return usage_error(e, json),
     };
-    match run(cli.command, cli.json) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            if cli.json {
-                write_stdout(&to_json(&json!({"error": error_json(&e)})));
-            } else {
-                let mut msg = format!("abx: {e}\n");
-                for c in e.conflicts() {
-                    let _ = writeln!(
-                        msg,
-                        "  {} ({}): has {:?}, requested {:?}",
-                        c.key,
-                        c.scope.as_str(),
-                        c.existing,
-                        c.requested
-                    );
-                }
-                let _ = io::stderr().write_all(msg.as_bytes());
-            }
-            ExitCode::from(1)
+    let stdout = Paint::new(cli.color, io::stdout().is_terminal());
+    run(cli.command, cli.json, stdout).map(|()| ExitCode::SUCCESS).unwrap_or_else(|e| {
+        if cli.json {
+            write_stdout(&to_json(&json!({"error": error_json(&e)})));
+        } else {
+            let stderr = Paint::new(cli.color, io::stderr().is_terminal());
+            let _ = io::stderr().write_all(ui::error(&e, stderr).as_bytes());
         }
+        ExitCode::from(1)
+    })
+}
+
+/// Help and version print and exit 0. Anything else is a usage error, exit 2.
+fn usage_error(e: clap::Error, json: bool) -> ExitCode {
+    if !e.use_stderr() {
+        let _ = e.print();
+        return ExitCode::SUCCESS;
     }
+    if json {
+        let message = e.render().to_string();
+        write_stdout(&to_json(&json!({"error": {"code": "usage", "message": message.trim_end()}})));
+    } else {
+        let _ = e.print();
+    }
+    ExitCode::from(2)
 }
 
 fn error_json(e: &Error) -> serde_json::Value {
@@ -232,25 +227,33 @@ struct WarningJson {
     path: Option<PathBuf>,
 }
 
-fn run(cmd: Cmd, json: bool) -> Result<(), Error> {
+fn parse_key(input: String) -> Result<Key, Error> {
+    Key::parse(&input).map_err(|error| Error::InvalidKey { input, error })
+}
+
+fn parse_expansion(input: String) -> Result<Expansion, Error> {
+    Expansion::parse(&input).map_err(|error| Error::InvalidExpansion { input, error })
+}
+
+fn run(cmd: Cmd, json: bool, p: Paint) -> Result<(), Error> {
     match cmd {
         Cmd::Init { shell: Shell::Zsh, output, print_loader } => init(output, print_loader, json),
         Cmd::Add { key, expansion, global, force, dry_run } => {
-            let key = Key::parse(&key)?;
-            let expansion = Expansion::parse(&expansion)?;
+            let key = parse_key(key)?;
+            let expansion = parse_expansion(expansion)?;
             let scope = Scope::from_global(global);
             let mut config = Config::load(config::default_path()?)?;
             let change = config.put(scope, key.clone(), expansion.clone(), force)?;
             let result = ResultJson { key: key.to_string(), scope, change, expand: Some(expansion.to_raw()) };
-            finish_mutation(&config, dry_run, vec![result], json)
+            finish_mutation(&config, dry_run, vec![result], json, p)
         }
         Cmd::Rm { key, global, dry_run } => {
-            let key = Key::parse(&key)?;
+            let key = parse_key(key)?;
             let scope = Scope::from_global(global);
             let mut config = Config::load(config::default_path()?)?;
             let change = config.remove(scope, &key)?;
             let result = ResultJson { key: key.to_string(), scope, change, expand: None };
-            finish_mutation(&config, dry_run, vec![result], json)
+            finish_mutation(&config, dry_run, vec![result], json, p)
         }
         Cmd::Ls => {
             let config = Config::load(config::default_path()?)?;
@@ -260,13 +263,7 @@ fn run(cmd: Cmd, json: bool) -> Result<(), Error> {
                 .map(|(scope, key, e)| AbbrJson { key: key.as_str(), scope, expand: e.to_raw() })
                 .collect();
             emit(json, &json!({"config": config.path, "abbreviations": abbreviations}), || {
-                let width = abbreviations.iter().map(|a| a.key.chars().count()).max().unwrap_or(0);
-                let mut out = String::new();
-                for a in &abbreviations {
-                    let tag = if a.scope == Scope::Global { "  (global)" } else { "" };
-                    let _ = writeln!(out, "{:<width$}  {}{tag}", a.key, a.expand.replace('\n', "\\n"));
-                }
-                out
+                ls_human(&config.path, &abbreviations, p)
             });
             Ok(())
         }
@@ -297,10 +294,11 @@ fn run(cmd: Cmd, json: bool) -> Result<(), Error> {
             let report =
                 json!({"config": config.path, "abbreviations": config.abbrs.len(), "warnings": warnings});
             emit(json, &report, || {
-                let mut out =
-                    format!("ok: {} abbreviations in {}\n", config.abbrs.len(), config.path.display());
+                let n = ui::count(config.abbrs.len(), "abbreviation");
+                let summary = format!("{n} in {}", config.path.display());
+                let mut out = Status::Pass.line(p, &summary, None);
                 for w in &warnings {
-                    let _ = writeln!(out, "warning: {}", w.message);
+                    out += &Status::Warn.line(p, &w.message, None);
                 }
                 out
             });
@@ -316,9 +314,35 @@ fn run(cmd: Cmd, json: bool) -> Result<(), Error> {
                 ImportFrom::Aliases { opts } => (import::Format::Aliases, None, opts),
             };
             let input = read_input(file.as_deref())?;
-            import(import::parse(format, &input)?, opts, json)
+            import(import::parse(format, &input)?, opts, json, p)
         }
     }
+}
+
+/// `abx ls` for people: a section per scope, keys in one column, the cursor marker colored.
+fn ls_human(config: &Path, abbreviations: &[AbbrJson], p: Paint) -> String {
+    if abbreviations.is_empty() {
+        let add = p.paint(BOLD, "abx add gs 'git status'");
+        return format!("no abbreviations in {}\nadd one with {add}\n", config.display());
+    }
+    let width = abbreviations.iter().map(|a| a.key.chars().count()).max().unwrap_or(0);
+    let mut out = String::new();
+    for scope in [Scope::Command, Scope::Global] {
+        let mut rows = abbreviations.iter().filter(|a| a.scope == scope).peekable();
+        if rows.peek().is_none() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let _ = writeln!(out, "{}", p.paint(BOLD, scope.as_str()));
+        for a in rows {
+            let pad = width - a.key.chars().count();
+            let _ =
+                writeln!(out, "  {}{:pad$}  {}", p.paint(KEY, a.key), "", ui::raw_expansion(&a.expand, p));
+        }
+    }
+    out
 }
 
 fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), Error> {
@@ -344,7 +368,7 @@ fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), E
     config::write_atomic(&output, script.as_bytes(), false)
         .map_err(|source| Error::Io { path: output.clone(), source })?;
     if json {
-        let generation = script.lines().next().and_then(|l| l.strip_prefix("# abx ")).unwrap_or_default();
+        let generation = zsh::generation(&script).unwrap_or_default();
         let report = json!({"output": output, "config": config_path, "generation": generation, "abbreviations": config.abbrs.len()});
         write_stdout(&to_json(&report));
     }
@@ -367,30 +391,14 @@ fn read_input(file: Option<&Path>) -> Result<String, Error> {
     Ok(input)
 }
 
-fn import(items: Vec<import::Imported>, opts: ImportOpts, json: bool) -> Result<(), Error> {
-    // A later definition of the same key and scope replaces an earlier one, as in the shell.
-    let last: HashMap<(Scope, &Key), usize> =
-        items.iter().enumerate().map(|(i, it)| ((it.scope, &it.key), i)).collect();
-    let keep: Vec<bool> = (0..items.len()).map(|i| last[&(items[i].scope, &items[i].key)] == i).collect();
-    let items: Vec<import::Imported> =
-        items.into_iter().zip(keep).filter_map(|(it, k)| k.then_some(it)).collect();
-
+fn import(items: Vec<import::Imported>, opts: ImportOpts, json: bool, p: Paint) -> Result<(), Error> {
+    let items = import::last_wins(items);
     let mut config = Config::load(config::default_path()?)?;
     if !opts.force {
-        let conflicts: Vec<error::Conflict> = items
-            .iter()
-            .filter_map(|it| {
-                let existing = config.abbrs.get(it.scope, &it.key).filter(|e| **e != it.expansion)?;
-                Some(error::Conflict {
-                    scope: it.scope,
-                    key: it.key.to_string(),
-                    existing: existing.to_raw(),
-                    requested: it.expansion.to_raw(),
-                })
-            })
-            .collect();
+        let conflicts: Vec<error::Conflict> =
+            items.iter().filter_map(|it| config.conflict(it.scope, &it.key, &it.expansion)).collect();
         if !conflicts.is_empty() {
-            return Err(Error::Conflict(conflicts));
+            return Err(Error::Conflict { config: config.path, conflicts });
         }
     }
     let mut results = Vec::with_capacity(items.len());
@@ -399,7 +407,7 @@ fn import(items: Vec<import::Imported>, opts: ImportOpts, json: bool) -> Result<
         let change = config.put(it.scope, it.key.clone(), it.expansion, true)?;
         results.push(ResultJson { key: it.key.to_string(), scope: it.scope, change, expand });
     }
-    finish_mutation(&config, opts.dry_run, results, json)
+    finish_mutation(&config, opts.dry_run, results, json, p)
 }
 
 fn finish_mutation(
@@ -407,26 +415,58 @@ fn finish_mutation(
     dry_run: bool,
     results: Vec<ResultJson>,
     json: bool,
+    p: Paint,
 ) -> Result<(), Error> {
     if !dry_run {
         config.save()?;
     }
     let report = MutationJson { config: &config.path, dry_run, results };
-    emit(json, &report, || {
-        let mut out = String::new();
-        for r in &report.results {
-            let _ = write!(out, "{} {} ({})", r.change.as_str(), r.key, r.scope.as_str());
-            if let Some(e) = &r.expand {
-                let _ = write!(out, ": {}", e.replace('\n', "\\n"));
-            }
-            out.push('\n');
-        }
-        if dry_run {
-            out.push_str("dry run: config not written\n");
-        }
-        out
-    });
+    emit(json, &report, || mutation_human(&report, p));
     Ok(())
+}
+
+/// One line per result. A change that was written ends with when it takes effect: on the line
+/// itself for one result, on a line of its own after several.
+fn mutation_human(report: &MutationJson, p: Paint) -> String {
+    const EFFECT: &str = "takes effect at the next prompt";
+    let wrote = !report.dry_run
+        && report
+            .results
+            .iter()
+            .any(|r| matches!(r.change, Change::Added | Change::Updated | Change::Removed));
+    let single = report.results.len() == 1;
+    let mut out = String::new();
+    for r in &report.results {
+        let (status, before, after) = match (r.change, report.dry_run) {
+            (Change::Added, false) => (Status::Pass, "added ", ""),
+            (Change::Added, true) => (Status::Pass, "would add ", ""),
+            (Change::Updated, false) => (Status::Pass, "updated ", ""),
+            (Change::Updated, true) => (Status::Pass, "would update ", ""),
+            (Change::Removed, false) => (Status::Pass, "removed ", ""),
+            (Change::Removed, true) => (Status::Pass, "would remove ", ""),
+            (Change::Unchanged, _) => (Status::Skip, "unchanged ", ""),
+            (Change::Absent, _) => (Status::Skip, "", " is not defined"),
+        };
+        let scope = if r.scope == Scope::Global { "global " } else { "" };
+        let mut text = format!("{before}{scope}{}{after}", p.paint(KEY, &r.key));
+        if let Some(e) = &r.expand {
+            let _ = write!(text, " → {}", ui::raw_expansion(e, p));
+        }
+        if wrote && single {
+            let _ = write!(text, " {}", p.paint(ui::DIM, format!("({EFFECT})")));
+        }
+        out += &status.line(p, &text, None);
+    }
+    if report.results.is_empty() {
+        out.push_str("nothing to import\n");
+    }
+    if wrote && !single {
+        let _ = writeln!(out, "{}", p.paint(ui::DIM, EFFECT));
+    }
+    if report.dry_run {
+        let _ = writeln!(out, "{}", p.paint(ui::DIM, "dry run: config not written"));
+    }
+    out
 }
 
 fn check(config: &Config) -> Vec<WarningJson> {

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -12,7 +13,7 @@ use serde_spanned::Spanned;
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 
 use crate::abbr::{AbbrSet, Expansion, Key, Scope};
-use crate::error::{Conflict, Error};
+use crate::error::{Conflict, Error, Snippet};
 
 /// The config file format. `abx schema` prints the JSON Schema of this type.
 #[derive(Deserialize, JsonSchema)]
@@ -123,34 +124,44 @@ pub fn default_path() -> Result<PathBuf, Error> {
     std::path::absolute(&path).map_err(|source| Error::Io { path, source })
 }
 
+/// Where the config file defines each key: the byte range of its `key` value.
+pub type Spans = HashMap<(Scope, Key), Range<usize>>;
+
 /// Parse config text. `path` only labels errors.
-pub fn parse(path: &Path, src: &str) -> Result<(AbbrSet, Options), Error> {
-    let line_of = |offset: usize| src[..offset].matches('\n').count() + 1;
+pub fn parse(path: &Path, src: &str) -> Result<(AbbrSet, Options, Spans), Error> {
     let raw: RawConfig = toml_edit::de::from_str(src).map_err(|e| Error::ConfigSyntax {
         path: path.to_owned(),
-        line: e.span().map(|s| line_of(s.start)),
+        at: e.span().map(|span| Snippet::new(src, span)),
         message: e.message().to_owned(),
     })?;
-    let invalid = |line, message| Error::ConfigInvalid { path: path.to_owned(), line, message };
+    let invalid = |span, message, hint| Error::ConfigInvalid {
+        path: path.to_owned(),
+        at: Snippet::new(src, span),
+        message,
+        hint,
+    };
+    let line_of = |span: &Range<usize>| src[..span.start].matches('\n').count() + 1;
     let mut abbrs = AbbrSet::default();
-    let mut first_line = HashMap::new();
+    let mut spans = Spans::new();
     for a in raw.abbr {
-        let line = line_of(a.key.span().start);
-        let key =
-            Key::parse(a.key.get_ref()).map_err(|e| invalid(line, format!("{e}: {:?}", a.key.get_ref())))?;
-        let expansion = Expansion::parse(a.expand.get_ref())
-            .map_err(|e| invalid(line_of(a.expand.span().start), format!("{key}: {e}")))?;
+        let (raw_key, raw_expand) = (a.key.get_ref(), a.expand.get_ref());
+        let key = Key::parse(raw_key)
+            .map_err(|e| invalid(a.key.span(), format!("{e}: {raw_key:?}"), e.hint(raw_key)))?;
+        let expansion = Expansion::parse(raw_expand)
+            .map_err(|e| invalid(a.expand.span(), format!("{key}: {e}"), e.hint(raw_expand)))?;
         let scope = Scope::from_global(a.global);
-        if let Some(first) = first_line.insert((scope, key.clone()), line) {
+        if let Some(first) = spans.insert((scope, key.clone()), a.key.span()) {
+            let (first, line) = (line_of(&first), line_of(&a.key.span()));
             let msg =
                 format!("duplicate {} key {:?}, first defined on line {first}", scope.as_str(), key.as_str());
-            return Err(invalid(line, msg));
+            let hint = format!("delete the [[abbr]] table on line {first} or the one on line {line}");
+            return Err(invalid(a.key.span(), msg, Some(hint)));
         }
         abbrs.insert(scope, key, expansion);
     }
     let highlight = |raw: Option<Spanned<RawHighlight>>, name: &str, default: &str| {
         let Some(raw) = raw else { return Ok(None) };
-        let line = line_of(raw.span().start);
+        let span = raw.span();
         match raw.into_inner() {
             RawHighlight::Enabled(false) => Ok(None),
             RawHighlight::Enabled(true) => Ok(Some(Style(default.to_owned()))),
@@ -158,7 +169,7 @@ pub fn parse(path: &Path, src: &str) -> Result<(AbbrSet, Options), Error> {
                 let msg = format!(
                     "{name}: {s:?} is not a zle highlight style; write attributes such as underline or fg=cyan,bold, joined by commas"
                 );
-                invalid(line, msg)
+                invalid(span, msg, None)
             }),
         }
     };
@@ -166,7 +177,7 @@ pub fn parse(path: &Path, src: &str) -> Result<(AbbrSet, Options), Error> {
         highlight_pending: highlight(raw.options.highlight_pending, "highlight_pending", "underline")?,
         highlight_expanded: highlight(raw.options.highlight_expanded, "highlight_expanded", "bold")?,
     };
-    Ok((abbrs, options))
+    Ok((abbrs, options, spans))
 }
 
 /// What an edit did to one abbreviation.
@@ -180,23 +191,12 @@ pub enum Change {
     Absent,
 }
 
-impl Change {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Change::Added => "added",
-            Change::Updated => "updated",
-            Change::Unchanged => "unchanged",
-            Change::Removed => "removed",
-            Change::Absent => "absent",
-        }
-    }
-}
-
 /// A loaded config. Edits change both `abbrs` and the TOML document; `save` writes the document.
 pub struct Config {
     pub path: PathBuf,
     pub abbrs: AbbrSet,
     pub options: Options,
+    spans: Spans,
     src: String,
     doc: Option<DocumentMut>,
 }
@@ -209,8 +209,21 @@ impl Config {
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(source) => return Err(Error::Io { path, source }),
         };
-        let (abbrs, options) = parse(&path, &src)?;
-        Ok(Config { path, abbrs, options, src, doc: None })
+        let (abbrs, options, spans) = parse(&path, &src)?;
+        Ok(Config { path, abbrs, options, spans, src, doc: None })
+    }
+
+    /// The conflict that putting `requested` at `key` would cause, if `key` exists with a
+    /// different expansion.
+    pub fn conflict(&self, scope: Scope, key: &Key, requested: &Expansion) -> Option<Conflict> {
+        let existing = self.abbrs.get(scope, key).filter(|e| *e != requested)?;
+        Some(Conflict {
+            scope,
+            key: key.to_string(),
+            existing: existing.to_raw(),
+            requested: requested.to_raw(),
+            at: self.spans.get(&(scope, key.clone())).map(|span| Snippet::new(&self.src, span.clone())),
+        })
     }
 
     /// Make `key` expand to `expansion` in `scope`. A different existing expansion is a conflict
@@ -224,13 +237,9 @@ impl Config {
     ) -> Result<Change, Error> {
         let change = match self.abbrs.get(scope, &key) {
             Some(existing) if *existing == expansion => return Ok(Change::Unchanged),
-            Some(existing) if !force => {
-                return Err(Error::Conflict(vec![Conflict {
-                    scope,
-                    key: key.to_string(),
-                    existing: existing.to_raw(),
-                    requested: expansion.to_raw(),
-                }]));
+            Some(_) if !force => {
+                let conflicts = self.conflict(scope, &key, &expansion).into_iter().collect();
+                return Err(Error::Conflict { config: self.path.clone(), conflicts });
             }
             Some(_) => Change::Updated,
             None => Change::Added,
@@ -282,21 +291,27 @@ impl Config {
             .map_err(|source| Error::Io { path: self.path.clone(), source })
     }
 
-    fn tables(&mut self) -> Result<&mut ArrayOfTables, Error> {
+    /// The editable document, parsed on first use.
+    fn document(&mut self) -> Result<&mut DocumentMut, Error> {
         let Config { path, src, doc, .. } = self;
-        let doc = match doc {
-            Some(doc) => doc,
-            None => doc.insert(src.parse().map_err(|e: toml_edit::TomlError| Error::ConfigSyntax {
+        match doc {
+            Some(doc) => Ok(doc),
+            None => Ok(doc.insert(src.parse().map_err(|e: toml_edit::TomlError| Error::ConfigSyntax {
                 path: path.clone(),
-                line: None,
+                at: e.span().map(|span| Snippet::new(src, span)),
                 message: e.message().to_owned(),
-            })?),
-        };
-        doc.entry("abbr")
+            })?)),
+        }
+    }
+
+    fn tables(&mut self) -> Result<&mut ArrayOfTables, Error> {
+        let path = self.path.clone();
+        self.document()?
+            .entry("abbr")
             .or_insert(Item::ArrayOfTables(ArrayOfTables::new()))
             .as_array_of_tables_mut()
             .ok_or_else(|| Error::ConfigUnsupported {
-                path: path.clone(),
+                path,
                 message: "abx can only edit abbreviations written as [[abbr]] tables".to_owned(),
             })
     }
@@ -339,11 +354,11 @@ mod tests {
     use super::*;
 
     fn parse_str(src: &str) -> Result<AbbrSet, Error> {
-        parse(Path::new("config.toml"), src).map(|(abbrs, _)| abbrs)
+        parse(Path::new("config.toml"), src).map(|(abbrs, ..)| abbrs)
     }
 
     fn parse_options(src: &str) -> Result<Options, Error> {
-        parse(Path::new("config.toml"), src).map(|(_, options)| options)
+        parse(Path::new("config.toml"), src).map(|(_, options, _)| options)
     }
 
     fn key(s: &str) -> Key {
@@ -388,6 +403,7 @@ global = true
         assert_eq!(err.code(), "config_invalid");
         assert_eq!(err.line(), Some(6));
         assert_eq!(err.message(), "duplicate command key \"gs\", first defined on line 2");
+        assert_eq!(err.hint().as_deref(), Some("delete the [[abbr]] table on line 2 or the one on line 6"));
     }
 
     #[test]
@@ -447,8 +463,8 @@ global = true
 
     fn config(src: &str) -> Config {
         let path = PathBuf::from("config.toml");
-        let (abbrs, options) = parse(&path, src).unwrap();
-        Config { abbrs, options, path, src: src.to_owned(), doc: None }
+        let (abbrs, options, spans) = parse(&path, src).unwrap();
+        Config { abbrs, options, spans, path, src: src.to_owned(), doc: None }
     }
 
     #[test]
@@ -474,6 +490,15 @@ global = true
         assert!(out.starts_with("# my abbreviations\n[[abbr]]\nkey = \"gs\" # status\n"), "{out}");
         assert_eq!(parse_str(&out).unwrap(), c.abbrs);
         assert!(c.abbrs.get(Scope::Global, &key("G")).is_some());
+    }
+
+    #[test]
+    fn conflict_points_at_the_existing_key() {
+        let mut c = config("# mine\n[[abbr]]\nkey = \"gs\"\nexpand = \"git status\"\n");
+        let err =
+            c.put(Scope::Command, key("gs"), Expansion::parse("git switch").unwrap(), false).unwrap_err();
+        let at = err.conflicts()[0].at.as_ref().unwrap();
+        assert_eq!((at.line, at.column, at.width, at.text.as_str()), (3, 7, 4, "key = \"gs\""));
     }
 
     #[test]

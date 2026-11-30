@@ -28,6 +28,16 @@ pub fn quote(s: &str) -> String {
     out
 }
 
+/// `s` as one shell word: as is when it holds only characters no shell treats as syntax,
+/// otherwise quoted. For commands that abx prints for a person to copy.
+pub fn word(s: &str) -> String {
+    let plain = !s.is_empty()
+        && s.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '=' | ',' | '/' | ':' | '@')
+        });
+    if plain { s.to_owned() } else { quote(s) }
+}
+
 /// What the precmd hook needs to regenerate the cache and reload it in every open shell.
 pub struct Sync<'a> {
     pub config: &'a Path,
@@ -45,6 +55,11 @@ pub const LOADER: &str = r##"# abx: fish-style abbreviations. Sources the cached
   source $cache
 }
 "##;
+
+/// The generation a script was built with, from its first line, `# abx <generation>`.
+pub fn generation(script: &str) -> Option<&str> {
+    script.lines().next()?.strip_prefix("# abx ")
+}
 
 const WIDGETS: &str = r##"
   # Status 0 when $1, the text before the word, puts the word in command position. Reads the
@@ -511,6 +526,7 @@ mod tests {
         assert!(head(&a).starts_with("# abx "));
         assert_ne!(head(&a), head(&b));
         let generation = head(&a)["# abx ".len()..].to_owned();
+        assert_eq!(super::generation(&a), Some(generation.as_str()));
         assert!(a.contains(&format!("typeset -g _abx_gen={generation}\n")));
     }
 

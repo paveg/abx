@@ -23,11 +23,16 @@ impl Env {
 
     fn cmd(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_abx"));
-        cmd.args(args)
-            .env("ABX_CONFIG", self.config())
-            .env("HOME", self.dir.path())
-            .env_remove("XDG_CONFIG_HOME");
+        cmd.args(args).env("ABX_CONFIG", self.config()).env("HOME", self.dir.path());
+        cmd.env_remove("XDG_CONFIG_HOME").env_remove("NO_COLOR");
         cmd
+    }
+
+    /// Run without `--json`, assert the exit code, and return stdout and stderr.
+    fn human(&self, args: &[&str], code: i32) -> (String, String) {
+        let out = self.run(args);
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -371,4 +376,97 @@ fn config_path_falls_back_to_xdg_then_home() {
     let out = env.cmd(&["--json", "ls"]).env_remove("ABX_CONFIG").output().unwrap();
     let r: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(r["config"], json!(env.dir.path().join(".config/abx/config.toml")));
+}
+
+/// `text` in the SGR style `sgr`, as `--color always` prints it.
+fn sgr(sgr: &str, text: &str) -> String {
+    format!("\x1b[{sgr}m{text}\x1b[0m")
+}
+
+fn add_samples(env: &Env) {
+    env.json(&["add", "gs", "git status"], 0);
+    env.json(&["add", "gcm", "git commit -m \"%\""], 0);
+    env.json(&["add", "G", "| grep", "--global"], 0);
+}
+
+#[test]
+fn human_output_is_plain_when_stdout_is_not_a_terminal() {
+    let env = Env::new();
+    let (out, _) = env.human(&["ls"], 0);
+    assert_eq!(
+        out,
+        format!("no abbreviations in {}\nadd one with abx add gs 'git status'\n", env.config().display())
+    );
+    let (out, _) = env.human(&["add", "gs", "git status"], 0);
+    assert_eq!(out, "✓ added gs → git status (takes effect at the next prompt)\n");
+    assert_eq!(env.human(&["add", "gs", "git status"], 0).0, "· unchanged gs → git status\n");
+    env.json(&["add", "gcm", "git commit -m \"%\""], 0);
+    env.json(&["add", "G", "| grep", "--global"], 0);
+    let (out, _) = env.human(&["ls"], 0);
+    assert_eq!(out, "command\n  gcm  git commit -m \"%\"\n  gs   git status\n\nglobal\n  G    | grep\n");
+    let (out, _) = env.human(&["rm", "G", "--global", "--dry-run"], 0);
+    assert_eq!(out, "✓ would remove global G\ndry run: config not written\n");
+    assert_eq!(env.human(&["rm", "nope"], 0).0, "· nope is not defined\n");
+    let (_, err) = env.human(&["add", "gs", "git switch"], 1);
+    let path = env.config().display().to_string();
+    assert_eq!(
+        err,
+        format!(
+            "error: gs is already defined with a different expansion\n --> {path}:2:7\n  |\n2 | key = \"gs\"\n  |       ^^^^ has \"git status\", requested \"git switch\"\nhint: pass --force to replace it, or remove it first with `abx rm gs`\n"
+        )
+    );
+    let (out, err) = env.cmd(&["ls"]).env("NO_COLOR", "1").output().map(|o| (o.stdout, o.stderr)).unwrap();
+    assert!(!out.contains(&0x1b) && err.is_empty());
+}
+
+#[test]
+fn color_always_paints_ls() {
+    let env = Env::new();
+    add_samples(&env);
+    let (out, _) = env.human(&["--color", "always", "ls"], 0);
+    let key = |k: &str| sgr("36", k);
+    let want = format!(
+        "{}\n  {}  git commit -m \"{}\"\n  {}   git status\n\n{}\n  {}    | grep\n",
+        sgr("1", "command"),
+        key("gcm"),
+        sgr("1;35", "%"),
+        key("gs"),
+        sgr("1", "global"),
+        key("G"),
+    );
+    assert_eq!(out, want);
+    let (out, _) = env.human(&["--color", "never", "ls"], 0);
+    assert!(!out.contains('\x1b'), "{out:?}");
+}
+
+#[test]
+fn color_always_paints_errors_with_a_caret_and_a_hint() {
+    let env = Env::new();
+    env.write_config("[[abbr]]\nkey = \"gs\"\nexpand = \"a\"\n\n[[abbr]]\nkey = \"gs\"\nexpand = \"b\"\n");
+    let (_, err) = env.human(&["--color", "always", "ls"], 1);
+    let bar = sgr("1;34", "|");
+    let want = format!(
+        "{}: {}\n {} {}:6:7\n  {bar}\n{} {bar} key = \"gs\"\n  {bar}       {}\n{}: delete the [[abbr]] table on line 2 or the one on line 6\n",
+        sgr("1;31", "error"),
+        sgr("1", "duplicate command key \"gs\", first defined on line 2"),
+        sgr("1;34", "-->"),
+        env.config().display(),
+        sgr("1;34", "6"),
+        sgr("1;31", "^^^^"),
+        sgr("1;36", "hint"),
+    );
+    assert_eq!(err, want);
+    let (_, err) = env.human(&["add", "g s", "x"], 1);
+    assert_eq!(err, "error: key contains whitespace: \"g s\"\nhint: try \"gs\" instead\n");
+}
+
+#[test]
+fn json_output_ignores_color() {
+    let env = Env::new();
+    add_samples(&env);
+    for args in [&["ls"][..], &["add", "gs", "git switch"], &["expand", "gs"]] {
+        let plain = env.run(&[&["--json"], args].concat());
+        let colored = env.run(&[&["--json", "--color", "always"], args].concat());
+        assert_eq!((plain.stdout, plain.stderr), (colored.stdout, colored.stderr), "{args:?}");
+    }
 }
