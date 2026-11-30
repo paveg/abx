@@ -36,6 +36,7 @@ impl Env {
             "ZDOTDIR",
             "ABBR_USER_ABBREVIATIONS_FILE",
             "_abx_gen",
+            "_abx_pid",
             "NO_COLOR",
         ] {
             cmd.env_remove(var);
@@ -795,12 +796,13 @@ fn setup_counts_what_a_zsh_abbr_import_would_do() {
     assert_eq!(r["zsh_abbr"]["error"]["code"], "import_syntax");
 }
 
-/// Run doctor with a PATH that hides no command, and `_abx_gen` set when given.
+/// Run doctor with a PATH that hides no command. With a generation, doctor runs as if this test
+/// were the shell that loaded abx.
 fn doctor(env: &Env, generation: Option<&str>, code: i32) -> Value {
     let mut cmd = env.cmd(&["--json", "doctor"]);
     cmd.env("PATH", env.dir.path().join("no-bin"));
     if let Some(g) = generation {
-        cmd.env("_abx_gen", g);
+        cmd.env("_abx_gen", g).env("_abx_pid", std::process::id().to_string());
     }
     let out = cmd.output().unwrap();
     assert_eq!(out.status.code(), Some(code), "{}", String::from_utf8_lossy(&out.stdout));
@@ -972,4 +974,29 @@ fn doctor_judges_the_cache_by_the_binary_it_records() {
     let check = cache_check(1);
     assert_eq!(check["status"], "skip", "{check}");
     assert!(check["hint"].as_str().unwrap().contains(&format!("{} doctor", copy.display())), "{check}");
+}
+
+#[test]
+fn doctor_trusts_the_exported_generation_only_from_the_shell_that_loaded_abx() {
+    let env = Env::new();
+    env.json(&["setup", "--write"], 0);
+    let cache = env.dir.path().join(".cache/abx/init.zsh");
+    let generation = env.json(&["init", "zsh", "--output", cache.to_str().unwrap()], 0)["generation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let shell = |pid: Option<&str>| {
+        let mut cmd = env.cmd(&["--json", "doctor"]);
+        cmd.env("PATH", env.dir.path().join("no-bin")).env("_abx_gen", &generation);
+        if let Some(pid) = pid {
+            cmd.env("_abx_pid", pid);
+        }
+        let r: Value = serde_json::from_slice(&cmd.output().unwrap().stdout).unwrap();
+        r["checks"][3].clone()
+    };
+    // A child of the loaded shell, such as `bash -c` or vim's :!, inherits both variables.
+    let child = shell(Some("1"));
+    assert_eq!((child["name"].as_str(), child["status"].as_str()), (Some("shell"), Some("skip")), "{child}");
+    assert_eq!(shell(None)["status"], "skip", "a cache from before _abx_pid proves nothing");
+    assert_eq!(shell(Some(&std::process::id().to_string()))["status"], "pass");
 }

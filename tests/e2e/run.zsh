@@ -261,6 +261,16 @@ integer shell_ok=0 all_ok=0
 t_result 'doctor sees abx loaded in the shell' $shell_ok "got: $doctor"
 t_result 'doctor passes every check in a shell set up by abx setup' $all_ok "got: $doctor"
 
+# A shell started from the loaded one inherits _abx_gen without loading abx, so doctor run from
+# it cannot tell. The trailing : keeps zsh -c from replacing itself with abx.
+t_type 'zsh -fc "abx doctor --json >| $T/doctor-child.json; :"'$'\r'
+t_expect 'doctor runs in a child shell' 'zsh -fc "abx doctor --json >| $T/doctor-child.json; :"'
+t_ready
+doctor=${mapfile[$T/doctor-child.json]-}
+integer shell_skip=0
+[[ $doctor =~ '"name": "shell",[[:space:]]+"status": "skip"' ]] && shell_skip=1
+t_result 'doctor in a child shell does not claim abx is loaded there' $shell_skip "got: $doctor"
+
 # An upgrade that deletes the abx which built the cache: the next prompt rebuilds the cache with
 # the abx on PATH. First another copy builds it, and the shell reloads it at the next prompt.
 cache=$XDG_CACHE_HOME/abx/init.zsh

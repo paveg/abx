@@ -365,14 +365,23 @@ pub fn doctor(json: bool, p: Paint) -> ExitCode {
         }
     });
 
-    // The generated script exports _abx_gen, so a command run from a shell that loaded abx sees it.
+    // The generated script exports _abx_gen and _abx_pid, the loading shell's PID. Every process
+    // that shell starts inherits them, so they count only when that shell started doctor.
     let shell = std::env::var("_abx_gen").ok();
+    let started_by_loader = std::env::var("_abx_pid").ok().and_then(|pid| pid.parse().ok())
+        == Some(std::os::unix::process::parent_id());
     checks.push(match (shell, cache_generation) {
         (None, _) => Check::new(
             "shell",
             Status::Fail,
             "abx is not loaded in this shell",
             Some("open a new zsh with `exec zsh`".to_owned()),
+        ),
+        (Some(_), _) if !started_by_loader => Check::new(
+            "shell",
+            Status::Skip,
+            "cannot tell whether this shell loaded abx: abx doctor was not started by the zsh that loaded it",
+            Some("run abx doctor at a zsh prompt".to_owned()),
         ),
         (Some(shell), Some(cache)) if shell != cache => Check::new(
             "shell",

@@ -31,9 +31,11 @@ abx does.
 - **JSON ignores presentation.** `--color`, `NO_COLOR` and whether stdout is a terminal change
   human output only. `--json` output is the same bytes either way. Human rendering lives in
   `src/ui.rs` and in the `*_human` functions.
-- **`_abx_gen` stays exported.** The generated script exports `_abx_gen`, the generation it was
-  built from, so `abx doctor` run from that shell can tell that abx is loaded. Exporting it is
-  the only cost, and it adds no statement to the script.
+- **`_abx_gen` and `_abx_pid` stay exported.** The generated script exports `_abx_gen`, the
+  generation it was built from, and `_abx_pid`, the PID of the shell that sourced it, in the one
+  `typeset -gx` statement it already had. Every process that shell starts inherits both, so
+  `abx doctor` trusts them only when its parent process is that shell. Run from any other
+  process, such as `zsh -f` or vim's `:!`, the shell check is `skip`.
 
 ## Development
 
@@ -195,7 +197,7 @@ config does not parse. `bindings` appears only when `.zshrc` loads abx.
 | `config` | Fail: the config does not parse. Warn: the file does not exist. |
 | `cache` | Fail: `${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh` is missing or unreadable, or its generation differs from the script this config and the `abx` binary the cache records would write. The hint says whether the precmd hook rebuilds it at the next prompt. Skip: the config does not parse, or another version of abx built the cache and still exists. |
 | `zshrc` | Fail: `${ZDOTDIR:-$HOME}/.zshrc` cannot be read or does not load abx. |
-| `shell` | Fail: `_abx_gen` is not in the environment. Warn: it differs from the cache's generation. |
+| `shell` | Fail: `_abx_gen` is not in the environment. Skip: `_abx_pid` is not doctor's parent process, so doctor cannot tell. Warn: `_abx_gen` differs from the cache's generation. |
 | `commands` | Warn, once per key: a command abbreviation hides a program on `PATH`. |
 | `scopes` | Warn, once per key: the key is in both scopes. |
 | `bindings` | Warn: a command on a `.zshrc` line after the loader, such as `[[ -o interactive ]] && bindkey ' ' magic-space`, binds or removes Space, `;`, `\|` or `&` in `main`, `emacs` or `viins`, or loads oh-my-zsh. |
