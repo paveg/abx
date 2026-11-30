@@ -1,0 +1,179 @@
+# abx
+
+Fish-style abbreviations for zsh. Type `gs`, press Space, and the line reads `git status `.
+The history keeps what actually ran, not the shorthand.
+
+abx is MIT-licensed and written from scratch in Rust. It is a permissive alternative to
+existing zsh abbreviation plugins, built for low keypress latency and fast startup.
+
+## How it works
+
+abx is a compiler, not a daemon. `abx init zsh` reads your config and prints a self-contained
+zsh script. The script holds your abbreviations in two associative arrays, one per scope, and
+defines the widgets that expand them.
+
+When you press a trigger key, zsh looks up the word in those arrays with builtins and parameter
+expansion only. No process starts, no subshell runs, and no external command executes. The
+`abx` binary runs only when the script must be regenerated.
+
+## Install
+
+```sh
+cargo install --git https://github.com/paveg/abx
+```
+
+## Set up zsh
+
+Append the loader to your `.zshrc`:
+
+```sh
+abx init zsh --print-loader >> ~/.zshrc
+```
+
+The loader looks like this:
+
+```zsh
+() {
+  local cache=${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh
+  [[ -r $cache ]] || abx init zsh --output $cache || return
+  source $cache
+}
+```
+
+At startup it sources the cached script and runs `abx` only when the cache does not exist. The
+cached script adds a `precmd` hook. Before each prompt, the hook compares file times with the
+zsh `-nt` test, which needs no fork. When the config or the `abx` binary is newer than the cache,
+the hook runs `abx` once to regenerate the cache. Every open shell then reloads the new cache at
+its next prompt. So `abx add` in one terminal takes effect in all of them.
+
+Load abx after any framework that binds Space, such as oh-my-zsh, and before
+zsh-syntax-highlighting.
+
+## Configure
+
+abx reads `$ABX_CONFIG`, else `$XDG_CONFIG_HOME/abx/config.toml`, else
+`~/.config/abx/config.toml`. A missing file means no abbreviations.
+
+```toml
+[[abbr]]
+key = "gs"
+expand = "git status"
+
+[[abbr]]
+key = "gcm"
+expand = "git commit -m \"%\""   # the cursor lands where % is
+
+[[abbr]]
+key = "G"
+expand = "| grep"
+global = true                    # expand anywhere, not only as a command
+```
+
+- `key` is the word you type. It cannot be empty or contain whitespace, control characters, or
+  any of these characters: `;` `|` `&` `(` `)` `<` `>` `'` `"` `` ` `` `\`.
+- `expand` is the replacement text. The first lone `%` marks where the cursor goes. Write `%%`
+  for a literal `%`. A second lone `%` is an error, so `date +%F` must be written `date +%%F`.
+- `global = true` lets the abbreviation expand in any position. Without it, the abbreviation
+  expands only in command position.
+- A key may appear once per scope. A duplicate is an error that names both lines.
+
+`abx add` and `abx rm` edit the file in place and keep your comments and formatting. They write
+through symlinks, so a config managed by a dotfiles repository stays linked. `abx schema` prints
+the JSON Schema of the file.
+
+## Expansion rules
+
+| Key | Effect |
+| --- | --- |
+| Space | Expand the word before the cursor, then insert a space. |
+| `;` `\|` `&` | Expand the word before the cursor, then insert the character. |
+| Enter | Expand the word before the cursor, then run the line. |
+| Ctrl+Space | Insert a space without expanding. |
+
+- The word is the text after the last whitespace before the cursor.
+- A word is in command position at the start of the line or after `;`, `|`, `&`, `&&`, `||`,
+  `(` or a newline. The precommand words `sudo`, `command`, `builtin`, `exec`, `nocorrect`,
+  `noglob` and `env` keep the next word in command position, so `sudo gs` expands.
+- When a key exists in both scopes, the command abbreviation wins in command position and the
+  global one wins elsewhere.
+- A word inside an open quote, or glued to the previous word by an escaped space, does not
+  expand. The zsh side asks zsh's own lexer through `${(z)LBUFFER}`.
+- When the expansion has a cursor marker, the trigger key is consumed. Space inserts no space,
+  and Enter does not run the line, so you can type the commit message first.
+
+Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `abx init zsh` | Print the zsh script. |
+| `abx init zsh --output FILE` | Write the script to FILE and enable live reload. |
+| `abx init zsh --print-loader` | Print the `.zshrc` loader. |
+| `abx add KEY EXPANSION [--global] [--force] [--dry-run]` | Add an abbreviation. Adding an identical one again succeeds and changes nothing. |
+| `abx rm KEY [--global] [--dry-run]` | Remove an abbreviation. Removing a missing one succeeds. |
+| `abx ls` | List abbreviations, command scope first, each sorted by key. |
+| `abx expand LINE` | Show how the last word of LINE would expand. |
+| `abx check` | Validate the config. Warn when a command key hides a program on `PATH`, or a key is in both scopes. |
+| `abx schema` | Print the config's JSON Schema. |
+| `abx import zsh-abbr [FILE] [--force] [--dry-run]` | Import lines like `abbr "gs"="git status"` and `abbr -g "G"="\| grep"`. Reads stdin without FILE. |
+| `abx import aliases [--force] [--dry-run]` | Import `alias` output from stdin. |
+
+Every command accepts `--json`. The exit code is 0 on success, 1 for a user or config error,
+and 2 for a usage error. [AGENTS.md](AGENTS.md) documents the JSON output.
+
+### Import
+
+```sh
+abx import zsh-abbr ~/.config/zsh-abbr/user-abbreviations
+alias -L | abx import aliases
+```
+
+Import adds every entry or none. An entry that conflicts with a different existing expansion
+stops the import unless you pass `--force`. Imported text is literal, so a `%` in an alias is
+stored as `%%`. Use `alias -L` rather than `alias`, because plain `alias` output does not mark
+global aliases. Suffix aliases are skipped.
+
+## Performance
+
+The keypress path is the generated zsh function `_abx_expand`. It does one pattern removal to
+find the word and one or two hash lookups. Only when a key matches does it check command
+position and run zsh's lexer on the line. A word that is not a key costs the lookup and nothing
+else.
+
+The precmd hook costs up to five `stat` calls and one short read of the cache's first line.
+Startup costs one `source` of a script of about 7 KB for 100 abbreviations. No process starts.
+
+Measured on Linux, x86_64, with 100 abbreviations:
+
+| What | Result |
+| --- | --- |
+| Release binary size | 1.16 MB |
+| `abx init zsh --output`, including process spawn | 2.4 ms median of 51 runs. A bare `/bin/true` spawn is 1.1 ms. |
+
+CI runs `bench/bench.zsh` on every push and posts per-call expansion cost, precmd cost and added
+startup time to the job summary. Run it yourself with `zsh -f bench/bench.zsh target/release/abx`.
+
+## Limitations
+
+- The word is split on whitespace only. In `ls;gs` the word is `ls;gs`, so it does not expand.
+  Type a space after `;`, `|` or `&`.
+- Command position does not recognize precommand options (`sudo -u root gs`), variable
+  assignments (`FOO=1 gs`), or keywords such as `if`, `then`, `do`, `{` and `!`.
+- abx binds Space, `;`, `|`, `&` and Ctrl+Space in the `emacs` and `viins` keymaps. This replaces
+  a Space binding such as `magic-space`; history expansion still happens when the line runs.
+  Enter is handled by wrapping the `accept-line` widget, so other wrappers keep working.
+- After `\` and a newline, zsh starts a fresh line, so the first word there counts as command
+  position.
+- `abx expand` approximates zsh's lexer. It knows quotes and backslashes but not `$(` or
+  `${`. The zsh widget uses zsh's own lexer.
+- The cache records the config path it was built from. After you change `ABX_CONFIG`, delete the
+  cache or run `abx init zsh --output` on it.
+- Live reload compares file modification times. On a file system with one-second timestamps, an
+  edit in the same second as the cache write can wait until the next edit.
+- `abx add` and `abx rm` edit only `[[abbr]]` tables. An `abbr = [...]` inline array is read but
+  not edited.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -27,3 +27,7 @@ codegen-units = 1
 opt-level = 3
 strip = true
 panic = "abort"
+
+[[test]]
+name = "e2e"
+harness = false

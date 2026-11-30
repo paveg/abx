@@ -1,0 +1,352 @@
+//! Drive the real binary the way a user or an agent does: arguments in, exit code, stdout and
+//! files out.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
+
+struct Env {
+    dir: tempfile::TempDir,
+}
+
+impl Env {
+    fn new() -> Env {
+        Env { dir: tempfile::tempdir().unwrap() }
+    }
+
+    fn config(&self) -> PathBuf {
+        self.dir.path().join("cfg/abx/config.toml")
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_abx"));
+        cmd.args(args)
+            .env("ABX_CONFIG", self.config())
+            .env("HOME", self.dir.path())
+            .env_remove("XDG_CONFIG_HOME");
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.cmd(args).output().unwrap()
+    }
+
+    fn run_stdin(&self, args: &[&str], stdin: &str) -> Output {
+        let mut child = self
+            .cmd(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    /// Run with `--json`, assert the exit code, and parse stdout.
+    fn json(&self, args: &[&str], code: i32) -> Value {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        let out = self.run(&all);
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{args:?}: {e}: {:?}", out.stdout))
+    }
+
+    fn write_config(&self, src: &str) {
+        fs::create_dir_all(self.config().parent().unwrap()).unwrap();
+        fs::write(self.config(), src).unwrap();
+    }
+
+    fn read_config(&self) -> String {
+        fs::read_to_string(self.config()).unwrap()
+    }
+}
+
+fn changes(report: &Value) -> Vec<(String, String)> {
+    report["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["key"].as_str().unwrap().to_owned(), r["change"].as_str().unwrap().to_owned()))
+        .collect()
+}
+
+#[test]
+fn add_is_idempotent_and_refuses_to_overwrite_without_force() {
+    let env = Env::new();
+    let r = env.json(&["add", "gs", "git status"], 0);
+    assert_eq!(
+        r["results"],
+        json!([{"key": "gs", "scope": "command", "change": "added", "expand": "git status"}])
+    );
+    let before = env.read_config();
+    assert_eq!(changes(&env.json(&["add", "gs", "git status"], 0)), [("gs".into(), "unchanged".into())]);
+    assert_eq!(env.read_config(), before);
+
+    let err = env.json(&["add", "gs", "git switch"], 1);
+    assert_eq!(err["error"]["code"], "conflict");
+    assert_eq!(err["error"]["conflicts"][0]["existing"], "git status");
+    assert_eq!(env.read_config(), before);
+
+    assert_eq!(
+        changes(&env.json(&["add", "gs", "git switch", "--force"], 0)),
+        [("gs".into(), "updated".into())]
+    );
+    assert!(env.read_config().contains("git switch"));
+}
+
+#[test]
+fn dry_run_reports_without_writing() {
+    let env = Env::new();
+    let r = env.json(&["add", "gs", "git status", "--dry-run"], 0);
+    assert_eq!((r["dry_run"].clone(), changes(&r)), (json!(true), vec![("gs".into(), "added".into())]));
+    assert!(!env.config().exists());
+    env.json(&["add", "gs", "git status"], 0);
+    let r = env.json(&["rm", "gs", "--dry-run"], 0);
+    assert_eq!(changes(&r), [("gs".into(), "removed".into())]);
+    assert!(env.read_config().contains("gs"));
+}
+
+#[test]
+fn rm_targets_one_scope_and_succeeds_when_absent() {
+    let env = Env::new();
+    env.json(&["add", "x", "command-x"], 0);
+    env.json(&["add", "x", "global-x", "--global"], 0);
+    assert_eq!(changes(&env.json(&["rm", "x", "--global"], 0)), [("x".into(), "removed".into())]);
+    assert_eq!(changes(&env.json(&["rm", "x", "--global"], 0)), [("x".into(), "absent".into())]);
+    let ls = env.json(&["ls"], 0);
+    assert_eq!(ls["abbreviations"], json!([{"key": "x", "scope": "command", "expand": "command-x"}]));
+}
+
+#[test]
+fn edits_keep_comments_and_formatting() {
+    let env = Env::new();
+    let original = "# my abbreviations\n\n[[abbr]]\nkey = \"gs\"   # git\nexpand = \"git status\"\n";
+    env.write_config(original);
+    env.json(&["add", "gd", "git diff"], 0);
+    let edited = env.read_config();
+    assert!(edited.starts_with(original), "{edited}");
+    env.json(&["rm", "gd"], 0);
+    assert_eq!(env.read_config(), original);
+}
+
+#[test]
+fn ls_orders_command_scope_first_then_by_key() {
+    let env = Env::new();
+    for (k, e, g) in
+        [("zz", "z", false), ("G", "| grep", true), ("aa", "a", false), ("pct", "100%% %", false)]
+    {
+        let mut args = vec!["add", k, e];
+        if g {
+            args.push("--global");
+        }
+        env.json(&args, 0);
+    }
+    let keys: Vec<(String, String)> = env.json(&["ls"], 0)["abbreviations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["key"].as_str().unwrap().into(), a["expand"].as_str().unwrap().into()))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            ("aa".into(), "a".into()),
+            ("pct".into(), "100%% %".into()),
+            ("zz".into(), "z".into()),
+            ("G".into(), "| grep".into())
+        ]
+    );
+}
+
+#[test]
+fn expand_reports_scope_line_cursor_and_reasons() {
+    let env = Env::new();
+    env.json(&["add", "gcm", "git commit -m \"%\""], 0);
+    env.json(&["add", "G", "| grep", "--global"], 0);
+    let r = env.json(&["expand", "sudo gcm"], 0);
+    assert_eq!(
+        r,
+        json!({"input": "sudo gcm", "expanded": true, "key": "gcm", "scope": "command", "line": "sudo git commit -m \"\"", "cursor": 20})
+    );
+    assert_eq!(env.json(&["expand", "echo gcm"], 0)["reason"], "not_command_position");
+    assert_eq!(env.json(&["expand", "echo \"x G"], 0)["reason"], "quoted");
+    assert_eq!(env.json(&["expand", "ls G"], 0)["line"], "ls | grep");
+    assert_eq!(env.json(&["expand", "nothing"], 0)["reason"], "no_match");
+}
+
+#[test]
+fn config_errors_carry_path_and_line_and_exit_1() {
+    let env = Env::new();
+    env.write_config("[[abbr]]\nkey = \"gs\"\nexpand = \"a\"\n\n[[abbr]]\nkey = \"gs\"\nexpand = \"b\"\n");
+    for cmd in [&["ls"][..], &["check"], &["add", "x", "y"], &["init", "zsh"]] {
+        let err = env.json(cmd, 1);
+        assert_eq!(err["error"]["code"], "config_invalid", "{cmd:?}");
+        assert_eq!(err["error"]["line"], 6);
+        assert_eq!(err["error"]["path"], json!(env.config()));
+    }
+    let out = env.run(&["ls"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(&format!("{}:6:", env.config().display())), "{stderr}");
+}
+
+#[test]
+fn invalid_input_is_exit_1_and_usage_errors_are_exit_2() {
+    let env = Env::new();
+    assert_eq!(env.json(&["add", "g s", "x"], 1)["error"]["code"], "invalid_key");
+    assert_eq!(env.json(&["add", "d", "date +%Y-%m"], 1)["error"]["code"], "invalid_expansion");
+    assert_eq!(env.json(&["frobnicate"], 2)["error"]["code"], "usage");
+    assert_eq!(env.run(&["add"]).status.code(), Some(2));
+    assert_eq!(env.run(&["--help"]).status.code(), Some(0));
+}
+
+#[test]
+fn check_warns_about_shadowed_commands_and_cross_scope_duplicates() {
+    let env = Env::new();
+    let bin = env.dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let exe = bin.join("mytool");
+    fs::write(&exe, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    env.json(&["add", "mytool", "mytool --verbose"], 0);
+    env.json(&["add", "x", "a"], 0);
+    env.json(&["add", "x", "b", "--global"], 0);
+    let out = env.cmd(&["--json", "check"]).env("PATH", &bin).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let codes: Vec<(&str, &str)> = r["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (w["code"].as_str().unwrap(), w["key"].as_str().unwrap()))
+        .collect();
+    assert_eq!(codes, [("shadows_command", "mytool"), ("duplicate_across_scopes", "x")]);
+    assert_eq!(r["warnings"][0]["path"], json!(exe));
+}
+
+#[test]
+fn schema_describes_the_config_file() {
+    let env = Env::new();
+    let out = env.run(&["schema"]);
+    assert!(out.status.success());
+    let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let abbr = &schema["$defs"]["RawAbbr"];
+    assert_eq!(abbr["required"], json!(["key", "expand"]));
+    assert_eq!(abbr["properties"]["global"]["type"], "boolean");
+    assert_eq!(abbr["additionalProperties"], false);
+}
+
+#[test]
+fn import_zsh_abbr_file_merges_and_is_idempotent() {
+    let env = Env::new();
+    let file = env.dir.path().join("user-abbreviations");
+    fs::write(&file, "abbr \"gs\"=\"git status\"\nabbr -g \"G\"=\"| grep\"\nabbr \"d\"=\"date +%F\"\n")
+        .unwrap();
+    let file = file.to_str().unwrap();
+    let r = env.json(&["import", "zsh-abbr", file], 0);
+    assert_eq!(
+        changes(&r),
+        [("gs".into(), "added".into()), ("G".into(), "added".into()), ("d".into(), "added".into())]
+    );
+    assert_eq!(env.json(&["expand", "d"], 0)["line"], "date +%F");
+    let r = env.json(&["import", "zsh-abbr", file], 0);
+    assert!(changes(&r).iter().all(|(_, c)| c == "unchanged"), "{r}");
+}
+
+#[test]
+fn import_refuses_conflicts_as_a_whole_unless_forced() {
+    let env = Env::new();
+    env.json(&["add", "gs", "git switch"], 0);
+    let before = env.read_config();
+    let out = env.run_stdin(&["--json", "import", "aliases"], "gs='git status'\nll='ls -l'\n");
+    assert_eq!(out.status.code(), Some(1));
+    let err: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(err["error"]["code"], "conflict");
+    assert_eq!(env.read_config(), before, "nothing may be written when any entry conflicts");
+    let out = env.run_stdin(&["--json", "import", "aliases", "--force"], "gs='git status'\nll='ls -l'\n");
+    assert_eq!(out.status.code(), Some(0));
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(changes(&r), [("gs".into(), "updated".into()), ("ll".into(), "added".into())]);
+}
+
+#[test]
+fn import_errors_name_the_line() {
+    let env = Env::new();
+    let out = env.run_stdin(&["--json", "import", "zsh-abbr"], "abbr a=b\nabbr -x c=d\n");
+    assert_eq!(out.status.code(), Some(1));
+    let err: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (err["error"]["code"].as_str(), err["error"]["line"].as_u64()),
+        (Some("import_syntax"), Some(2))
+    );
+}
+
+fn first_line(path: &Path) -> String {
+    fs::read_to_string(path).unwrap().lines().next().unwrap().to_owned()
+}
+
+#[test]
+fn init_output_writes_a_cache_whose_generation_follows_the_config() {
+    let env = Env::new();
+    let cache = env.dir.path().join("cache/abx/init.zsh");
+    let cache_s = cache.to_str().unwrap();
+    env.json(&["add", "gs", "git status"], 0);
+    let r = env.json(&["init", "zsh", "--output", cache_s], 0);
+    assert_eq!(r["abbreviations"], 1);
+    let gen1 = first_line(&cache);
+    assert_eq!(gen1, format!("# abx {}", r["generation"].as_str().unwrap()));
+    assert!(fs::read_to_string(&cache).unwrap().contains("_abx_sync"));
+
+    env.json(&["init", "zsh", "--output", cache_s], 0);
+    assert_eq!(first_line(&cache), gen1, "same config, same generation");
+
+    env.json(&["add", "gd", "git diff"], 0);
+    env.json(&["init", "zsh", "--output", cache_s], 0);
+    assert_ne!(first_line(&cache), gen1);
+}
+
+#[test]
+fn init_output_keeps_the_last_good_cache_on_a_bad_config() {
+    let env = Env::new();
+    let cache = env.dir.path().join("init.zsh");
+    let cache_s = cache.to_str().unwrap();
+    env.json(&["add", "gs", "git status"], 0);
+    env.json(&["init", "zsh", "--output", cache_s], 0);
+    let good = fs::read_to_string(&cache).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    env.write_config("not toml [");
+    let before = fs::metadata(&cache).unwrap().modified().unwrap();
+    assert_eq!(env.json(&["init", "zsh", "--output", cache_s], 1)["error"]["code"], "config_syntax");
+    assert_eq!(fs::read_to_string(&cache).unwrap(), good);
+    assert!(fs::metadata(&cache).unwrap().modified().unwrap() > before, "cache must be marked fresh");
+}
+
+#[test]
+fn init_stdout_and_loader() {
+    let env = Env::new();
+    env.json(&["add", "gs", "git status"], 0);
+    let out = env.run(&["init", "zsh"]);
+    let script = String::from_utf8(out.stdout).unwrap();
+    assert!(script.starts_with("# abx "));
+    assert!(script.contains("'gs' 'git status'"));
+    assert!(!script.contains("_abx_sync"));
+    let loader = String::from_utf8(env.run(&["init", "zsh", "--print-loader"]).stdout).unwrap();
+    assert!(loader.contains("abx init zsh --output"));
+    assert_eq!(env.json(&["init", "zsh", "--print-loader"], 0)["loader"], loader);
+}
+
+#[test]
+fn config_path_falls_back_to_xdg_then_home() {
+    let env = Env::new();
+    let xdg = env.dir.path().join("xdg");
+    let out =
+        env.cmd(&["--json", "ls"]).env_remove("ABX_CONFIG").env("XDG_CONFIG_HOME", &xdg).output().unwrap();
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["config"], json!(xdg.join("abx/config.toml")));
+    let out = env.cmd(&["--json", "ls"]).env_remove("ABX_CONFIG").output().unwrap();
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["config"], json!(env.dir.path().join(".config/abx/config.toml")));
+}
