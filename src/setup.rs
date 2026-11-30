@@ -129,7 +129,8 @@ pub fn setup(write: bool, json: bool, p: Paint) -> Result<(), Error> {
     let block = block();
     let text = zshrc_text.unwrap_or_default();
     // The edit is the text that replaces .zshrc from a byte offset to its end.
-    let (state, edit) = match zshrc::find_loader(&text) {
+    let loader = zshrc::find_loader(&text);
+    let (state, edit) = match &loader {
         Some(l) if l.live && (!write || !l.managed || text[l.span.clone()] == *block.as_bytes()) => {
             (LoaderState::Present, None)
         }
@@ -146,6 +147,12 @@ pub fn setup(write: bool, json: bool, p: Paint) -> Result<(), Error> {
             (LoaderState::Added, Some((text.len(), [sep, block.as_bytes()].concat())))
         }
     };
+    // Where the loader is, or goes: the end of the file when setup adds it, or would.
+    let loader_at = match (&loader, state) {
+        (Some(l), LoaderState::Present | LoaderState::Updated) => l.span.start,
+        _ => text.len(),
+    };
+    let highlighters = zshrc::syntax_highlighting_before(&text, loader_at);
     if let Some((at, tail)) = edit {
         edit_in_place(&zshrc, at, &tail).map_err(io_err(&zshrc))?;
     }
@@ -177,6 +184,9 @@ pub fn setup(write: bool, json: bool, p: Paint) -> Result<(), Error> {
             format!("{}\n{block}\n", Status::Warn.line(p, &text, None))
         }
     };
+    if let Some((message, hint)) = syntax_highlighting_warning(&zshrc, &highlighters) {
+        out += &Status::Warn.line(p, &message, Some(&hint));
+    }
     match zsh_abbr {
         Some(ZshAbbr::Plan { path, abbreviations, new, conflicts }) if new + conflicts > 0 => {
             let found = ui::count(abbreviations, "zsh-abbr abbreviation");
@@ -206,6 +216,20 @@ pub fn setup(write: bool, json: bool, p: Paint) -> Result<(), Error> {
     }
     crate::write_stdout(&out);
     Ok(())
+}
+
+/// The warning and its fix when `.zshrc` loads zsh-syntax-highlighting on `lines`, before abx.
+fn syntax_highlighting_warning(zshrc: &impl std::fmt::Display, lines: &[usize]) -> Option<(String, String)> {
+    let list: Vec<String> = lines.iter().map(usize::to_string).collect();
+    let (lines, them) = match list.as_slice() {
+        [] => return None,
+        [one] => (format!("line {one}"), "it"),
+        _ => (format!("lines {}", list.join(", ")), "them"),
+    };
+    let message = format!("{zshrc} {lines} loads zsh-syntax-highlighting before abx");
+    let hint =
+        format!("move {them} below the abx loader: zsh-syntax-highlighting must load after abx's widgets");
+    Some((message, hint))
 }
 
 /// Replace the bytes of `path` from offset `at` on with `tail`. The file is changed in place, not
@@ -439,6 +463,13 @@ pub fn doctor(json: bool, p: Paint) -> ExitCode {
                 )
             }
         });
+    }
+
+    if let (Some(path), Some(text), Some(loader)) = (&zshrc, &zshrc_text, &loader) {
+        let lines = zshrc::syntax_highlighting_before(text, loader.span.start);
+        if let Some((message, hint)) = syntax_highlighting_warning(&path.display(), &lines) {
+            checks.push(Check::new("syntax_highlighting", Status::Warn, message, Some(hint)));
+        }
     }
 
     let ok = checks.iter().all(|c| c.status != Status::Fail);

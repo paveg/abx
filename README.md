@@ -207,7 +207,9 @@ that expand them.
 When nothing expands, a trigger key runs what it ran before abx loaded, such as `magic-space`.
 So load abx after `bindkey -e` or `bindkey -v`, after your own bindings of these keys, and after
 frameworks such as oh-my-zsh. Load abx before zsh-syntax-highlighting. `abx doctor` warns when a
-`.zshrc` line after the loader binds a trigger key.
+`.zshrc` line after the loader binds a trigger key, or a line before it loads
+zsh-syntax-highlighting. `abx setup --write` adds the loader at the end of `.zshrc`, so it tells
+you when to move a zsh-syntax-highlighting line below it.
 
 Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
 

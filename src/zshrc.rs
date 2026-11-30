@@ -186,6 +186,17 @@ fn binds_trigger(args: &[String]) -> bool {
     })
 }
 
+/// The lines before byte `end` that load zsh-syntax-highlighting, by `source`, a plugin manager
+/// or oh-my-zsh's `plugins`. It wraps the widgets that exist when it loads, so it must load
+/// after abx.
+pub fn syntax_highlighting_before(zshrc: &[u8], end: usize) -> Vec<usize> {
+    lines(zshrc)
+        .take_while(|line| line.span.start < end)
+        .filter(|line| commands(&line.text).iter().flatten().any(|w| w.contains("zsh-syntax-highlighting")))
+        .map(|line| line.number)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +237,14 @@ mod tests {
         let l = find_loader(with_line.as_bytes()).unwrap();
         assert!(!l.managed && l.live, "a live line wins over a dead block");
         assert!(find_loader(b"alias r='abx init zsh'\nx=1 # abx init zsh\n").is_none());
+    }
+
+    #[test]
+    fn finds_zsh_syntax_highlighting_loaded_before_a_point() {
+        let text = "# zsh-syntax-highlighting\nplugins=(\n  git\n  zsh-syntax-highlighting\n)\nzinit light zsh-users/zsh-syntax-highlighting\nsource x\n";
+        assert_eq!(syntax_highlighting_before(text.as_bytes(), text.len()), [4, 6]);
+        let end = text.find("zinit").unwrap();
+        assert_eq!(syntax_highlighting_before(text.as_bytes(), end), [4]);
     }
 
     #[test]

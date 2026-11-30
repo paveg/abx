@@ -1085,3 +1085,29 @@ fn help_says_an_empty_no_color_counts_as_unset() {
     let readme = include_str!("../README.md");
     assert!(readme.contains("unless `NO_COLOR` is non-empty"), "README.md says otherwise");
 }
+
+#[test]
+fn setup_and_doctor_warn_when_zsh_syntax_highlighting_loads_first() {
+    let env = Env::new();
+    let zshrc = env.dir.path().join(".zshrc");
+    let zsh_sy_h =
+        "# zsh-syntax-highlighting\nsource /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh\n";
+    fs::write(&zshrc, zsh_sy_h).unwrap();
+    let (out, _) = env.human(&["setup", "--write"], 0);
+    let warning = out.lines().find(|l| l.contains("zsh-syntax-highlighting")).unwrap_or_default();
+    assert!(warning.starts_with("! ") && warning.contains("line 2"), "{out}");
+    let checks = doctor(&env, None, 1)["checks"].as_array().unwrap().clone();
+    let check =
+        checks.iter().find(|c| c["name"] == "syntax_highlighting").expect("a syntax_highlighting check");
+    assert_eq!(check["status"], "warn");
+    assert!(check["message"].as_str().unwrap().contains("line 2"), "{check}");
+
+    // Loaded after abx, as the README says, it gets no warning.
+    let text = fs::read_to_string(&zshrc).unwrap();
+    let (comment, source) = zsh_sy_h.split_once('\n').unwrap();
+    fs::write(&zshrc, format!("{comment}\n{}{source}", &text[zsh_sy_h.len()..])).unwrap();
+    let (out, _) = env.human(&["setup"], 0);
+    assert!(!out.contains("zsh-syntax-highlighting"), "{out}");
+    let r = doctor(&env, None, 1);
+    assert!(r["checks"].as_array().unwrap().iter().all(|c| c["name"] != "syntax_highlighting"), "{r}");
+}

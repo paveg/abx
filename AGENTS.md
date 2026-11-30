@@ -190,7 +190,8 @@ cache as fresh, so the precmd hook reports the error once and keeps the last goo
 cannot be read fails its own check, and doctor still prints every check. `status` is
 `pass`, `warn`, `fail` or `skip`. `hint` appears when there is a next step. Checks come in this
 order. `commands` and `scopes` appear once as `pass` or once per warning, and not at all when the
-config does not parse. `bindings` appears only when `.zshrc` loads abx.
+config does not parse. `bindings` appears only when `.zshrc` loads abx, and
+`syntax_highlighting` only when it warns.
 
 | `name` | Fails or warns when |
 | --- | --- |
@@ -201,6 +202,7 @@ config does not parse. `bindings` appears only when `.zshrc` loads abx.
 | `commands` | Warn, once per key: a command abbreviation hides a program on `PATH`. |
 | `scopes` | Warn, once per key: the key is in both scopes. |
 | `bindings` | Warn: a command on a `.zshrc` line after the loader, such as `[[ -o interactive ]] && bindkey ' ' magic-space`, binds or removes Space, `;`, `\|` or `&` in `main`, `emacs` or `viins`, or loads oh-my-zsh. |
+| `syntax_highlighting` | Warn: a `.zshrc` line before the loader loads zsh-syntax-highlighting, which must load after abx's widgets. |
 
 ### `schema`
 
