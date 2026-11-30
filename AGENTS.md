@@ -7,10 +7,16 @@ abx does.
 
 - **No fork on the keystroke path.** The widgets in `src/zsh.rs` may use zsh builtins and
   parameter expansion only. Never add `$(...)`, a pipeline, a subshell or an external command to
-  `_abx_expand`, `_abx_cmdpos` or the `_abx_widget_*` functions. The `precmd` hook may run `abx`
-  only when the cache is stale.
-- **One source of truth for line rules.** `SEPARATORS` and `PREFIX_COMMANDS` in `src/line.rs`
-  are emitted into the zsh script. Change them there, never in the zsh template.
+  `_abx_expand`, `_abx_cmdpos`, `_abx_redraw` or the `_abx_widget_*` functions. The `precmd`
+  hook may run `abx` only when the cache is stale. Loading only copies the main keymap; the first
+  non-expanding trigger key reads the previous bindings once, through a temp file (`$(<file)` and
+  `zf_rm`), never a subshell.
+- **One source of truth for line rules.** `SEPARATORS`, `PRECOMMANDS` and `KEYWORDS` in
+  `src/line.rs` are emitted into the zsh script. Change them there, never in the zsh template.
+  `at_command_position` in `src/line.rs` and `_abx_cmdpos` in `src/zsh.rs` walk the same states.
+  A change to one needs the same change to the other and a case in `tests/e2e/run.zsh`.
+- **Off costs nothing.** An `[options]` setting that is off generates no code. The highlight
+  hook is installed only when a highlight option is on.
 - **Parse at the boundary.** Config text, CLI arguments and import input become `Key`,
   `Expansion` and `Scope` (`src/abbr.rs`) as soon as they arrive. Code past that point trusts
   those types.

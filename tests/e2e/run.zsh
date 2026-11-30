@@ -4,9 +4,9 @@
 #
 #   ABX_BIN=/path/to/abx zsh -f tests/e2e/run.zsh
 #
-# The child shell reports through files, not terminal output: ^Xr writes $BUFFER and $CURSOR
-# and clears the line, preexec writes the line about to run, and zle-line-init marks each new
-# prompt so keys are only sent while ZLE is reading. Output is TAP.
+# The child shell reports through files, not terminal output: ^Xr writes $BUFFER, $CURSOR and
+# region_highlight and clears the line, preexec writes the line about to run, and zle-line-init
+# marks each new prompt so keys are only sent while ZLE is reading. Output is TAP.
 
 emulate -R zsh
 zmodload zsh/zpty zsh/zselect zsh/datetime zsh/mapfile || exit 1
@@ -48,6 +48,20 @@ bindkey -e
 # A user accept-line wrapper defined before abx loads; abx must keep calling it.
 _t_user_accept() { : >| $T/user-accept; zle .accept-line; }
 zle -N accept-line _t_user_accept
+# Bindings made before abx loads. abx must run them when the key does not expand.
+bindkey ' ' magic-space
+_t_amp() { : >| $T/amp; zle .self-insert; }
+zle -N _t_amp
+bindkey '&' _t_amp
+# Another plugin's pre-redraw hook that owns one region_highlight entry. abx must chain with it
+# and leave its entry alone.
+autoload -Uz add-zle-hook-widget
+_t_redraw() {
+  : >| $T/user-redraw
+  region_highlight=("${(@)region_highlight:#*memo=t}" "0 1 bold memo=t")
+}
+zle -N _t_redraw
+add-zle-hook-widget line-pre-redraw _t_redraw
 EOF
   $ABX_BIN init zsh --print-loader
   cat <<'EOF'
@@ -56,6 +70,10 @@ _t_report() {
   (( ++_t_n ))
   print -rn -- $BUFFER >| $T/r$_t_n.buf
   print -rn -- $CURSOR >| $T/r$_t_n.cur
+  # Unowned entries, then the test hook's, then abx's: a fixed order that needs no sort.
+  local -a hl=(${region_highlight:#*memo=(t|abx)} ${(M)region_highlight:#*memo=t}
+    ${(M)region_highlight:#*memo=abx})
+  print -rn -- ${(j:;:)hl} >| $T/r$_t_n.hl
   : >| $T/r$_t_n.done
   BUFFER=
 }
@@ -67,6 +85,7 @@ preexec() {
   (( ++_t_n ))
   print -rn -- ${1%$'\n'} >| $T/r$_t_n.buf
   print -rn -- -1 >| $T/r$_t_n.cur
+  : >| $T/r$_t_n.hl
   : >| $T/r$_t_n.done
 }
 git() { :; }
@@ -115,28 +134,33 @@ t_result() {
   fi
 }
 
-# t_expect NAME WANT [CURSOR]: check the next report against WANT and, if given, CURSOR.
+# t_expect NAME WANT [CURSOR [HIGHLIGHT]]: check the next report against WANT and, if given,
+# CURSOR and HIGHLIGHT, the region_highlight entries joined by ";".
 t_expect() {
-  local name=$1 want=$2 want_cursor=${3-}
+  local name=$1 want=$2 want_cursor=${3-} want_hl=${4-}
+  integer check_hl=$(( $# >= 4 ))
   (( ++n ))
   if ! t_wait_file $T/r$n.done; then
     t_result $name 0 "no report from the shell"
     return
   fi
-  local got=$mapfile[$T/r$n.buf] cursor=$mapfile[$T/r$n.cur]
+  local got=$mapfile[$T/r$n.buf] cursor=$mapfile[$T/r$n.cur] hl=$mapfile[$T/r$n.hl]
   integer pass=0
-  [[ $got == "$want" && ( -z $want_cursor || $cursor == $want_cursor ) ]] && pass=1
-  t_result $name $pass "want: ${(qqqq)want} cursor ${want_cursor:-any}" "got:  ${(qqqq)got} cursor $cursor"
+  [[ $got == "$want" && ( -z $want_cursor || $cursor == $want_cursor ) ]] &&
+    { (( ! check_hl )) || [[ $hl == "$want_hl" ]]; } && pass=1
+  local want_desc="want: ${(qqqq)want} cursor ${want_cursor:-any}"
+  (( check_hl )) && want_desc+=" highlight ${(qqqq)want_hl}"
+  t_result $name $pass $want_desc "got:  ${(qqqq)got} cursor $cursor highlight ${(qqqq)hl}"
 }
 
 t_type() {
   zpty -w -n abx "$1"
 }
 
-# t_line NAME KEYS WANT [CURSOR]: type KEYS, then ^Xr to report the line.
+# t_line NAME KEYS WANT [CURSOR [HIGHLIGHT]]: type KEYS, then ^Xr to report the line.
 t_line() {
   t_type "$2"$'\x18r'
-  t_expect "$1" "$3" "${4-}"
+  t_expect "$1" "${@[3,-1]}"
 }
 
 if ! zpty abx "${(q)commands[zsh]:-zsh} -d -i"; then
@@ -151,9 +175,23 @@ t_line 'global abbreviation expands in argument position' 'ls G ' 'ls | grep ' 1
 t_line 'expands after sudo' 'sudo gs ' 'sudo git status ' 16
 t_line 'expands after a pipe' 'ls | gs ' 'ls | git status ' 16
 t_line 'expands after &&' 'make && gs ' 'make && git status ' 19
+t_line 'expands after an assignment' 'FOO=1 gs ' 'FOO=1 git status ' 17
+t_line 'expands after two assignments' 'A=1 B=2 gs ' 'A=1 B=2 git status ' 19
+t_line 'expands after a sudo option and its argument' 'sudo -u root gs ' 'sudo -u root git status ' 24
+t_line 'expands after a sudo flag' 'sudo -E gs ' 'sudo -E git status ' 19
+t_line 'expands after an env flag' 'env -i gs ' 'env -i git status ' 18
+t_line 'an option argument is not in command position' 'sudo -u gs ' 'sudo -u gs ' 11
+t_line 'expands after if' 'if gs ' 'if git status ' 14
+t_line 'expands after do' 'while true; do gs ' 'while true; do git status ' 26
+t_line 'expands after !' '! gs ' '! git status ' 13
+t_line 'expands after {' '{ gs ' '{ git status ' 13
+t_line 'expands after time' 'time gs ' 'time git status ' 16
 t_line 'semicolon triggers expansion' 'gs;' 'git status;' 11
 t_line 'pipe triggers expansion' 'gs|' 'git status|' 11
 t_line 'ampersand triggers expansion' 'gs&' 'git status&' 11
+t_line 'expands right after a semicolon' 'ls;gs ' 'ls;git status ' 14
+t_line 'expands right after &&' 'a&&gs ' 'a&&git status ' 14
+t_line 'expands right after a pipe' 'a|gs ' 'a|git status ' 13
 t_line 'cursor marker places the cursor and drops the space' 'gcm ' 'git commit -m ""' 15
 t_line 'typing continues at the cursor marker' 'gcm fix' 'git commit -m "fix"' 18
 t_line 'ctrl+space inserts a space without expanding' 'gs'$'\0' 'gs ' 3
@@ -170,16 +208,44 @@ t_ready
 integer wrapped=0
 [[ -e $T/user-accept ]] && wrapped=1
 t_result "a user's accept-line wrapper still runs" $wrapped
+t_line 'space that does not expand still runs magic-space' 'echo !! ' 'echo git status ' 16
+
+rm -f -- $T/amp
+t_line 'a key that does not expand runs its previous widget' 'x&' 'x&' 2
+integer amp=0
+[[ -e $T/amp ]] && amp=1
+t_result 'the widget bound to & before abx ran' $amp
+rm -f -- $T/amp
+t_line 'a key that expands inserts itself' 'gs&' 'git status&' 11
+amp=0
+[[ -e $T/amp ]] && amp=1
+t_result 'the widget bound to & before abx did not run after an expansion' $(( ! amp ))
 
 # Coarse file timestamps: make the config edit land in a later second than the cache write.
 zselect -t 110
 cfg add newkey 'new expansion'
 cfg rm gs
+print -r -- $'\n[options]\nhighlight_pending = true\nhighlight_expanded = "standout"' >> $ABX_CONFIG
 t_type 'true'$'\r'
 t_expect 'a command runs after the config changes' 'true'
 t_ready
 t_line 'abx add takes effect at the next prompt' 'newkey ' 'new expansion ' 14
 t_line 'abx rm takes effect at the next prompt' 'gs ' 'gs ' 3
+
+# Highlighting, turned on by the reload above. 0 1 bold memo=t belongs to the other hook.
+rm -f -- $T/user-redraw
+t_line 'highlight_pending marks a command abbreviation' 'newkey' 'newkey' 6 \
+  '0 1 bold memo=t;0 6 underline memo=abx'
+integer redraw=0
+[[ -e $T/user-redraw ]] && redraw=1
+t_result 'a pre-redraw hook added before abx still runs' $redraw
+t_line 'highlight_pending marks a global abbreviation' 'ls G' 'ls G' 4 \
+  '0 1 bold memo=t;3 4 underline memo=abx'
+t_line 'highlight_pending skips a command abbreviation in argument position' 'echo newkey' \
+  'echo newkey' 11 '0 1 bold memo=t'
+t_line 'highlight_expanded marks the expansion' 'newkey ' 'new expansion ' 14 \
+  '0 1 bold memo=t;0 13 standout memo=abx'
+t_line 'highlight_expanded clears at the next key' 'newkey x' 'new expansion x' 15 '0 1 bold memo=t'
 
 zpty -d abx
 print -r -- "1..$total"

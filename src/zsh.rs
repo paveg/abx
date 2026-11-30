@@ -8,7 +8,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::abbr::{AbbrSet, Scope};
-use crate::line::{PREFIX_COMMANDS, SEPARATORS};
+use crate::config::{Options, Style};
+use crate::line::{KEYWORDS, PRECOMMANDS, SEPARATORS};
 
 /// Quote `s` as one zsh word whose value is exactly `s`. Everything sits inside single quotes,
 /// and each `'` is written as `'\''`. A quoted run never holds `''`, so the word reads the same
@@ -46,29 +47,45 @@ pub const LOADER: &str = r##"# abx: fish-style abbreviations. Sources the cached
 "##;
 
 const WIDGETS: &str = r##"
-  # Status 0 when $1, the text before the word, puts the word in command position.
+  # Status 0 when $1, the text before the word, puts the word in command position. Reads the
+  # words after the last separator. Assignments, keywords, and precommands with their options
+  # keep command position. Any other word ends it. s says what comes next: c a command,
+  # o an option of the precommand or a command, a the argument of the last option.
   _abx_cmdpos() {
-    local p=$1 t
-    while :; do
-      p=${p%"${p##*[^[:blank:]]}"}
-      [[ -n $p ]] || return 0
-      case ${p[-1]} in
-        (@SEPARATORS@) return 0 ;;
+    local t s=c p IFS=$' \t'
+    for t in ${=${1##*@SEPARATOR@}}; do
+      case $s in
+        (a) s=o; continue ;;
+        (o)
+          case $t in
+            (--) s=c; continue ;;
+            (--*) continue ;;
+            (-*)
+              # The first letter that takes an argument takes the rest of the word, or the next
+              # word when it is the last letter.
+              t=${t#-}
+              [[ -n $p && -n $t && -z ${t#*${~p}} ]] && s=a
+              continue ;;
+          esac ;;
       esac
-      t=${p##*[[:space:]]}
+      s=c
       case $t in
-        (@PREFIX_COMMANDS@) ;;
+@PRECOMMANDS@
+        (@KEYWORDS@) ;;
+        ([[:alpha:]_]*=*) [[ ${${t%%=*}%+} != *[^[:alnum:]_]* ]] || return 1 ;;
         (*) return 1 ;;
       esac
-      p=${p[1,${#p}-${#t}]}
     done
+    [[ $s != a ]]
   }
 
   # Expand the word left of the cursor. Status 0: expanded. 1: left alone.
   # 2: expanded and the cursor moved to the marker, so the trigger key is dropped.
+  # $1 is key when a trigger key calls and the expansion may be highlighted, or peek to only
+  # check: status 0 and REPLY set to the length of the word when it would expand.
   _abx_expand() {
     emulate -L zsh
-    local w=${LBUFFER##*[[:space:]]}
+    local w=${LBUFFER##*@WORD_END@}
     [[ -n $w ]] || return 1
     local pre=${LBUFFER[1,${#LBUFFER}-${#w}]} v r
     integer m=0
@@ -86,15 +103,43 @@ const WIDGETS: &str = r##"
     local -a lex
     lex=(${(z)LBUFFER})
     [[ ${lex[-1]} == "$w" ]] || return 1
-    LBUFFER=$pre$v
-    (( m )) || return 0
+@PEEK@    LBUFFER=$pre$v
+@MARK_EXPANDED@    (( m )) || return 0
     RBUFFER=$r$RBUFFER
     return 2
   }
 
+  # An expansion inserts the key as typed. A key that does not expand runs the widget it had
+  # before abx loaded, so magic-space still expands history. Without the highlight hook, nothing
+  # would remove a highlight, so the key asks for one only when the hook is installed.
   _abx_widget_expand() {
-    _abx_expand
-    (( $? == 2 )) || zle .self-insert
+    _abx_expand ${_abx_hooked+key}
+    case $? in
+      (0) zle .self-insert ;;
+      (1)
+        (( ${+_abx_next} )) || _abx_next_init
+        zle ${_abx_next[$KEYS]:-.self-insert} ;;
+    esac
+  }
+
+  # Record what each trigger key ran before abx, from the _abx_prev keymap. A builtin widget such
+  # as magic-space is recorded by its dot name: plugins that wrap every widget also wrap
+  # abx-expand, so they would otherwise run twice. bindkey can only print, so its output goes
+  # through a temp file: $(<file) and zf_rm run in this shell, so even this one-time read forks
+  # nothing.
+  _abx_next_init() {
+    emulate -L zsh
+    typeset -gA _abx_next
+    local line w k f=${TMPPREFIX:-/tmp/zsh}abx.$$
+    { for k in ' ' ';' '|' '&'; do bindkey -M _abx_prev $k; done } >| $f 2>/dev/null
+    local -a lines=(${(f)"$(<$f)"})
+    zmodload -F zsh/files b:zf_rm 2>/dev/null && zf_rm -f -- $f
+    for line in $lines; do
+      w=${line##* } k=${line[2]}
+      [[ $line == \"?\"\ * && $w != (abx-expand|undefined-key) ]] && (( ${+widgets[$w]} )) || continue
+      (( ${+widgets[.$w]} )) && w=.$w
+      _abx_next[$k]=$w
+    done
   }
 
   _abx_widget_space() {
@@ -120,7 +165,10 @@ const WIDGETS: &str = r##"
         typeset -g _abx_accept=.accept-line ;;
     esac
     zle -N accept-line _abx_widget_accept
-    local km k
+    # A copy of the main keymap as it was before abx binds its keys. The first key that does not
+    # expand reads from it what to run (_abx_next_init), so loading does no I/O.
+    bindkey -N _abx_prev main
+    local k km
     for km in emacs viins; do
       for k in ' ' ';' '|' '&'; do
         bindkey -M $km $k abx-expand
@@ -130,6 +178,67 @@ const WIDGETS: &str = r##"
     for k in ' ' ';' '|' '&'; do
       bindkey -M isearch $k self-insert
     done
+  fi
+"##;
+
+/// Placed in `_abx_expand` when `highlight_pending` is on.
+const PEEK: &str = r##"    if [[ $1 == peek ]]; then
+      REPLY=${#w}
+      return 0
+    fi
+"##;
+
+/// Placed in `_abx_expand` when `highlight_expanded` is on. `@STYLE@` is the style.
+const MARK_EXPANDED: &str = r##"    if [[ $1 == key ]]; then
+      # Applied by _abx_redraw: zle stretches a region whose end is where the key gets inserted.
+      _abx_mark="${#pre} $(( ${#pre} + ${#v} + ${#r} )) @STYLE@ memo=abx"
+      _abx_hl=1 _abx_hl_keep=1
+    fi
+"##;
+
+/// The pre-redraw hook, installed only when a highlight option is on. abx's `region_highlight`
+/// entries carry `memo=abx`, so entries from other plugins stay put.
+const REDRAW: &str = r##"
+  # Before each redraw: keep a fresh expansion's highlight for this redraw only, then replace
+  # abx's region_highlight entries.
+  typeset -gi _abx_hl _abx_hl_keep
+  typeset -g _abx_mark
+  _abx_redraw() {
+    emulate -L zsh
+    if (( _abx_hl_keep )); then
+      region_highlight=("${(@)region_highlight:#*memo=abx}" "$_abx_mark")
+      _abx_hl_keep=0
+      return 0
+    fi
+    if (( _abx_hl )); then
+      region_highlight=("${(@)region_highlight:#*memo=abx}")
+      _abx_hl=0
+    fi
+@PENDING@    return 0
+  }
+  # memo= in region_highlight needs zsh 5.9. add-zle-hook-widget chains with other hooks.
+  if [[ -o interactive ]] && (( ! ${+_abx_hooked} )) && autoload -Uz is-at-least add-zle-hook-widget &&
+    is-at-least 5.9; then
+    typeset -g _abx_hooked=1
+    zle -N _abx_redraw
+    add-zle-hook-widget line-pre-redraw _abx_redraw
+  fi
+"##;
+
+/// Placed in `_abx_redraw` when `highlight_pending` is on. `@STYLE@` is the style.
+const PENDING: &str = r##"    local REPLY
+    if _abx_expand peek; then
+      region_highlight+=("$(( CURSOR - REPLY )) $CURSOR @STYLE@ memo=abx")
+      _abx_hl=1
+    fi
+"##;
+
+/// With every highlight off: remove the hook a reload left from a config that had one on.
+const UNHOOK: &str = r##"
+  if (( ${+_abx_hooked} )); then
+    unset _abx_hooked
+    add-zle-hook-widget -d line-pre-redraw _abx_redraw
+    zle -D _abx_redraw
   fi
 "##;
 
@@ -152,7 +261,7 @@ const SYNC: &str = r##"
 
 /// The whole script. The first line, `# abx <generation>`, changes whenever anything below it
 /// changes; the precmd hook compares it to decide whether to reload.
-pub fn script(abbrs: &AbbrSet, sync: Option<&Sync>) -> String {
+pub fn script(abbrs: &AbbrSet, options: &Options, sync: Option<&Sync>) -> String {
     let mut body = String::with_capacity(4096 + abbrs.len() * 64);
     body.push_str("() {\n  emulate -L zsh\n  typeset -gA _abx_cmd _abx_cmd_r _abx_glo _abx_glo_r\n");
     for (scope, name) in [(Scope::Command, "_abx_cmd"), (Scope::Global, "_abx_glo")] {
@@ -171,13 +280,7 @@ pub fn script(abbrs: &AbbrSet, sync: Option<&Sync>) -> String {
         body.push_str(&right);
         body.push_str("  )\n");
     }
-    let alternatives =
-        |words: &mut dyn Iterator<Item = String>| words.map(|w| quote(&w)).collect::<Vec<_>>().join("|");
-    body.push_str(
-        &WIDGETS
-            .replace("@SEPARATORS@", &alternatives(&mut SEPARATORS.iter().map(char::to_string)))
-            .replace("@PREFIX_COMMANDS@", &alternatives(&mut PREFIX_COMMANDS.iter().map(|w| w.to_string()))),
-    );
+    body.push_str(&widgets(options));
     if let Some(sync) = sync {
         let path = |p: &Path| quote(&p.to_string_lossy());
         let _ = write!(
@@ -196,6 +299,40 @@ pub fn script(abbrs: &AbbrSet, sync: Option<&Sync>) -> String {
         "# abx {generation:016x}\n# Generated by abx {}. Do not edit: abx regenerates this file.\ntypeset -g _abx_gen={generation:016x}\n{body}",
         env!("CARGO_PKG_VERSION")
     )
+}
+
+/// The widget functions, with the line rules from `line.rs` filled in, and the highlight hook
+/// when an option turns it on. Placeholders that start a line take whole lines or nothing.
+fn widgets(options: &Options) -> String {
+    let separators: String = SEPARATORS.iter().collect();
+    let blank_separators: String = SEPARATORS.iter().filter(|c| !c.is_whitespace()).collect();
+    let precommands: Vec<String> = PRECOMMANDS
+        .iter()
+        .map(|p| {
+            let letters = p.options_with_argument;
+            let pattern = if letters.is_empty() { quote("") } else { quote(&format!("[{letters}]")) };
+            format!("        ({}) s=o p={pattern} ;;", quote(p.name))
+        })
+        .collect();
+    let keywords: Vec<String> = KEYWORDS.iter().map(|k| quote(k)).collect();
+    let styled = |template: &str, style: Option<&Style>| {
+        style.map_or_else(String::new, |style| template.replace("@STYLE@", style.as_str()))
+    };
+    let pending = options.highlight_pending.as_ref();
+    let expanded = options.highlight_expanded.as_ref();
+    let mut out = WIDGETS
+        .replace("@WORD_END@", &format!("[[:space:]{}]", quote(&blank_separators)))
+        .replace("@SEPARATOR@", &format!("[{}]", quote(&separators)))
+        .replace("@PRECOMMANDS@", &precommands.join("\n"))
+        .replace("@KEYWORDS@", &keywords.join("|"))
+        .replace("@PEEK@", if pending.is_some() { PEEK } else { "" })
+        .replace("@MARK_EXPANDED@", &styled(MARK_EXPANDED, expanded));
+    if pending.is_some() || expanded.is_some() {
+        out.push_str(&REDRAW.replace("@PENDING@", &styled(PENDING, pending)));
+    } else {
+        out.push_str(UNHOOK);
+    }
+    out
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -346,7 +483,7 @@ mod tests {
 
     #[test]
     fn script_defines_left_and_right_parts_per_scope() {
-        let a = arrays(&script(&sample(), None));
+        let a = arrays(&script(&sample(), &Options::default(), None));
         let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
             pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
         };
@@ -365,11 +502,11 @@ mod tests {
 
     #[test]
     fn generation_line_tracks_content() {
-        let a = script(&sample(), None);
-        assert_eq!(a, script(&sample(), None), "output must be deterministic");
+        let a = script(&sample(), &Options::default(), None);
+        assert_eq!(a, script(&sample(), &Options::default(), None), "output must be deterministic");
         let mut changed = sample();
         changed.insert(Scope::Command, Key::parse("gd").unwrap(), Expansion::parse("git diff").unwrap());
-        let b = script(&changed, None);
+        let b = script(&changed, &Options::default(), None);
         let head = |s: &str| s.lines().next().unwrap().to_owned();
         assert!(head(&a).starts_with("# abx "));
         assert_ne!(head(&a), head(&b));
@@ -384,16 +521,50 @@ mod tests {
             cache: Path::new("/x/init.zsh"),
             bin: Path::new("/b/abx"),
         };
-        assert!(!script(&sample(), None).contains("_abx_sync"));
-        let s = script(&sample(), Some(&sync));
+        assert!(!script(&sample(), &Options::default(), None).contains("_abx_sync"));
+        let s = script(&sample(), &Options::default(), Some(&sync));
         assert!(s.contains("precmd_functions+=(_abx_sync)"));
         assert!(s.contains(&format!("_abx_conf={}", quote("/c/it's.toml"))));
     }
 
+    fn options(src: &str) -> Options {
+        crate::config::parse(Path::new("config.toml"), src).unwrap().1
+    }
+
+    #[test]
+    fn highlighting_off_adds_no_hook_and_no_keystroke_work() {
+        let s = script(&sample(), &Options::default(), None);
+        assert!(!s.contains("region_highlight"));
+        assert!(!s.contains("add-zle-hook-widget line-pre-redraw"));
+        assert!(
+            s.contains("add-zle-hook-widget -d line-pre-redraw _abx_redraw"),
+            "a reload must remove an old hook"
+        );
+    }
+
+    #[test]
+    fn each_highlight_option_adds_only_its_own_code() {
+        let pending = script(&sample(), &options("[options]\nhighlight_pending = \"fg=cyan\"\n"), None);
+        assert!(pending.contains("add-zle-hook-widget line-pre-redraw _abx_redraw"));
+        assert!(pending.contains("$CURSOR fg=cyan memo=abx\")"));
+        assert!(pending.contains("if [[ $1 == peek ]]; then"));
+        assert!(!pending.contains("if [[ $1 == key ]]; then"));
+
+        let expanded = script(&sample(), &options("[options]\nhighlight_expanded = true\n"), None);
+        assert!(expanded.contains("add-zle-hook-widget line-pre-redraw _abx_redraw"));
+        assert!(expanded.contains(")) bold memo=abx\"\n"));
+        assert!(expanded.contains("if [[ $1 == key ]]; then"));
+        assert!(!expanded.contains("_abx_expand peek"));
+        assert_ne!(pending.lines().next(), expanded.lines().next(), "options change the generation");
+    }
+
     #[test]
     fn tables_from_line_rs_are_emitted() {
-        let s = script(&AbbrSet::default(), None);
-        assert!(s.contains("(';'|'|'|'&'|'('|'\n') return 0 ;;"));
-        assert!(s.contains("('sudo'|'command'|'builtin'|'exec'|'nocorrect'|'noglob'|'env') ;;"));
+        let s = script(&AbbrSet::default(), &Options::default(), None);
+        assert!(s.contains("local w=${LBUFFER##*[[:space:]';|&(']}\n"));
+        assert!(s.contains("for t in ${=${1##*[';|&(\n']}}; do\n"));
+        assert!(s.contains("        ('sudo') s=o p='[CDRTUacgprtu]' ;;\n"));
+        assert!(s.contains("        ('noglob') s=o p='' ;;\n"));
+        assert!(s.contains("        ('if'|'then'|'else'|'elif'|'do'|'while'|'until'|'!'|'{'|'time') ;;\n"));
     }
 }

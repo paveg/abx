@@ -46,8 +46,9 @@ zsh `-nt` test, which needs no fork. When the config or the `abx` binary is newe
 the hook runs `abx` once to regenerate the cache. Every open shell then reloads the new cache at
 its next prompt. So `abx add` in one terminal takes effect in all of them.
 
-Load abx after any framework that binds Space, such as oh-my-zsh, and before
-zsh-syntax-highlighting.
+Load abx after `bindkey -e` or `bindkey -v`, after your own bindings of Space, `;`, `|` and `&`,
+and after any framework that binds them, such as oh-my-zsh. abx records what these keys run when
+it loads, and a key that does not expand still runs it. Load abx before zsh-syntax-highlighting.
 
 ## Configure
 
@@ -81,19 +82,49 @@ global = true                    # expand anywhere, not only as a command
 through symlinks, so a config managed by a dotfiles repository stays linked. `abx schema` prints
 the JSON Schema of the file.
 
+### Options
+
+The `[options]` table turns on visual feedback while you type. Every option is off by default.
+An option that is off adds no code to the keystroke path and installs no hook.
+
+```toml
+[options]
+highlight_pending = true          # underline a word while Space would expand it
+highlight_expanded = "fg=green"   # color what an expansion inserted, until the next key
+```
+
+| Option | `true` means | Effect |
+| --- | --- | --- |
+| `highlight_pending` | `underline` | Highlight the word left of the cursor while it is an abbreviation that Space would expand there. |
+| `highlight_expanded` | `bold` | Highlight the text that Space, `;`, `\|` or `&` just inserted. The highlight ends at the next key. |
+
+Each option takes `true`, `false`, or a zle highlight style. A style is a list of attributes
+joined by commas, such as `bold`, `underline`, `standout`, `fg=COLOR` and `bg=COLOR`. A color is
+a name, a number from 0 to 255, or `#rrggbb`. `man zshzle` lists them under "Character
+Highlighting".
+
+Highlighting needs zsh 5.9 or later. It runs from a `zle-line-pre-redraw` hook added with
+`add-zle-hook-widget`, so other hooks keep running. abx marks its `region_highlight` entries with
+`memo=abx` and removes only those, so it works next to zsh-syntax-highlighting.
+
 ## Expansion rules
 
 | Key | Effect |
 | --- | --- |
-| Space | Expand the word before the cursor, then insert a space. |
-| `;` `\|` `&` | Expand the word before the cursor, then insert the character. |
+| Space | Expand the word before the cursor, then insert a space. When nothing expands, run what Space ran before abx loaded, such as `magic-space`. |
+| `;` `\|` `&` | Expand the word before the cursor, then insert the character. When nothing expands, run what the key ran before abx loaded. |
 | Enter | Expand the word before the cursor, then run the line. |
 | Ctrl+Space | Insert a space without expanding. |
 
-- The word is the text after the last whitespace before the cursor.
+- The word is the text after the last whitespace or separator (`;`, `|`, `&` or `(`) before the
+  cursor, so `ls;gs` expands `gs`.
 - A word is in command position at the start of the line or after `;`, `|`, `&`, `&&`, `||`,
-  `(` or a newline. The precommand words `sudo`, `command`, `builtin`, `exec`, `nocorrect`,
-  `noglob` and `env` keep the next word in command position, so `sudo gs` expands.
+  `(` or a newline. These words before it keep it in command position:
+  - Variable assignments, as in `FOO=1 gs` and `A=1 B+=2 gs`.
+  - The keywords `if`, `then`, `else`, `elif`, `do`, `while`, `until`, `!`, `{` and `time`.
+  - The precommands `sudo`, `env`, `exec`, `command`, `builtin`, `nocorrect` and `noglob`, with
+    their options. So `sudo gs`, `sudo -E gs`, `sudo -u root gs` and `env -i gs` all expand. In
+    `sudo -u gs`, the word `gs` is the argument of `-u`, so it does not expand.
 - When a key exists in both scopes, the command abbreviation wins in command position and the
   global one wins elsewhere.
 - A word inside an open quote, or glued to the previous word by an escaped space, does not
@@ -141,8 +172,15 @@ find the word and one or two hash lookups. Only when a key matches does it check
 position and run zsh's lexer on the line. A word that is not a key costs the lookup and nothing
 else.
 
+With a highlight option on, the `zle-line-pre-redraw` hook runs before every redraw. It does the
+same lookup as a trigger key and touches `region_highlight` only when abx has an entry to add or
+remove.
+
 The precmd hook costs up to five `stat` calls and one short read of the cache's first line.
-Startup costs one `source` of a script of about 7 KB for 100 abbreviations. No process starts.
+Startup costs one `source` of a script of about 9 KB for 100 abbreviations. In an interactive
+shell, abx also copies the main keymap (`bindkey -N`). The first Space, `;`, `|` or `&` that
+does not expand reads from that copy what the key ran before, once per shell, through a temp
+file and without starting a process.
 
 Measured on Linux, x86_64, with 100 abbreviations:
 
@@ -151,18 +189,24 @@ Measured on Linux, x86_64, with 100 abbreviations:
 | Release binary size | 1.16 MB |
 | `abx init zsh --output`, including process spawn | 2.4 ms median of 51 runs. A bare `/bin/true` spawn is 1.1 ms. |
 
-CI runs `bench/bench.zsh` on every push and posts per-call expansion cost, precmd cost and added
-startup time to the job summary. Run it yourself with `zsh -f bench/bench.zsh target/release/abx`.
+CI runs `bench/bench.zsh` on every push and posts per-call expansion cost, highlight hook cost,
+precmd cost and added startup time to the job summary. Run it yourself with
+`zsh -f bench/bench.zsh target/release/abx`.
 
 ## Limitations
 
-- The word is split on whitespace only. In `ls;gs` the word is `ls;gs`, so it does not expand.
-  Type a space after `;`, `|` or `&`.
-- Command position does not recognize precommand options (`sudo -u root gs`), variable
-  assignments (`FOO=1 gs`), or keywords such as `if`, `then`, `do`, `{` and `!`.
-- abx binds Space, `;`, `|`, `&` and Ctrl+Space in the `emacs` and `viins` keymaps. This replaces
-  a Space binding such as `magic-space`; history expansion still happens when the line runs.
-  Enter is handled by wrapping the `accept-line` widget, so other wrappers keep working.
+- abx knows which short options of `sudo`, `env` and `exec` take an argument, from a table in
+  `src/line.rs`. A long option with a separate argument, as in `sudo --user root gs`, ends command
+  position. Write `sudo --user=root gs` or `sudo -u root gs`.
+- Command position splits words on blanks. An assignment whose quoted value holds a blank, as in
+  `FOO="a b" gs`, ends command position.
+- abx binds Space, `;`, `|`, `&` and Ctrl+Space in the `emacs` and `viins` keymaps. A key that
+  does not expand runs the widget it had in the `main` keymap when abx loaded. A builtin widget
+  runs without wrappers, so `magic-space` runs as `.magic-space`. A binding made after abx loads
+  replaces abx for that key. Enter is handled by wrapping the `accept-line` widget, so other
+  wrappers keep working.
+- `highlight_expanded` marks expansions made by Space, `;`, `|` and `&`. An expansion made by
+  Enter is not highlighted. On zsh older than 5.9, both highlight options do nothing.
 - After `\` and a newline, zsh starts a fresh line, so the first word there counts as command
   position.
 - `abx expand` approximates zsh's lexer. It knows quotes and backslashes but not `$(` or

@@ -328,7 +328,8 @@ fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), E
     }
     let config_path = config::default_path()?;
     let Some(output) = output else {
-        let script = zsh::script(&Config::load(config_path)?.abbrs, None);
+        let config = Config::load(config_path)?;
+        let script = zsh::script(&config.abbrs, &config.options, None);
         emit(json, &json!({"script": script}), || script.clone());
         return Ok(());
     };
@@ -339,7 +340,7 @@ fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), E
     let bin =
         std::env::current_exe().and_then(std::fs::canonicalize).unwrap_or_else(|_| PathBuf::from("abx"));
     let sync = zsh::Sync { config: &config_path, cache: &output, bin: &bin };
-    let script = zsh::script(&config.abbrs, Some(&sync));
+    let script = zsh::script(&config.abbrs, &config.options, Some(&sync));
     config::write_atomic(&output, script.as_bytes(), false)
         .map_err(|source| Error::Io { path: output.clone(), source })?;
     if json {

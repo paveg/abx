@@ -57,6 +57,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release
       - name: Run benchmark
+        shell: bash  # -o pipefail, so a failing bench is not hidden by tee
         run: |
           zsh -f bench/bench.zsh target/release/abx | tee -a "$GITHUB_STEP_SUMMARY"
           echo "Release binary: $(stat -c %s target/release/abx) bytes." | tee -a "$GITHUB_STEP_SUMMARY"
