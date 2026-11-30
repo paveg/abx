@@ -1051,3 +1051,28 @@ fn hints_for_an_inline_abbr_array_are_fixes_that_work_for_it() {
     assert_eq!(err["error"]["code"], "config_unsupported", "{err}");
     assert_eq!(changes(&env.json(&["add", "gs", "git switch"], 0)), [("gs".into(), "unchanged".into())]);
 }
+
+#[test]
+fn carets_line_up_under_wide_characters() {
+    let env = Env::new();
+    let caret = |config: &str| {
+        env.write_config(config);
+        let (_, err) = env.human(&["ls"], 1);
+        err.lines().find(|l| l.contains('^')).unwrap_or_default().to_owned()
+    };
+    // Three CJK characters, two columns each, before the span.
+    let before = "abbr = [{ expand = \"日本語\", key = ";
+    assert_eq!(
+        caret(&format!("{before}\"a b\" }}]\n")),
+        format!("  | {}^^^^^", " ".repeat(before.chars().count() + 3))
+    );
+    // Two inside it, and an emoji.
+    assert_eq!(caret("[options]\nhighlight_pending = \"日本\"\n"), format!("  | {}^^^^^^", " ".repeat(20)));
+    assert_eq!(caret("[options]\nhighlight_pending = \"😀\"\n"), format!("  | {}^^^^", " ".repeat(20)));
+
+    // abx ls lines up expansions the same way.
+    env.write_config("");
+    env.json(&["add", "日本", "a"], 0);
+    env.json(&["add", "gs", "b"], 0);
+    assert_eq!(env.human(&["ls"], 0).0, "command\n  gs    b\n  日本  a\n");
+}

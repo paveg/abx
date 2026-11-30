@@ -60,8 +60,8 @@ pub struct Conflict {
     pub at: Option<Snippet>,
 }
 
-/// The line of a file an error points at: the 1-based line and column where the span starts,
-/// how many characters it covers on that line, and the line's text.
+/// The line of a file an error points at: the 1-based line and column, in characters, where the
+/// span starts, how many terminal columns it covers on that line, and the line's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snippet {
     pub line: usize,
@@ -81,7 +81,7 @@ impl Snippet {
         Snippet {
             line: src[..start].matches('\n').count() + 1,
             column: src[line_start..start].chars().count() + 1,
-            width: src[start..end].chars().count().max(1),
+            width: crate::ui::width(&src[start..end]).max(1),
             text: src[line_start..line_end].trim_end_matches('\r').to_owned(),
         }
     }
@@ -207,11 +207,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snippet_counts_characters_and_stays_on_one_line() {
+    fn snippet_counts_columns_and_stays_on_one_line() {
         let src = "a = 1\nkey = \"日本 x\"\nb = 2\n";
         let start = src.find('"').unwrap();
         let at = Snippet::new(src, start..src.len());
-        assert_eq!(at, Snippet { line: 2, column: 7, width: 6, text: "key = \"日本 x\"".to_owned() });
+        assert_eq!(at, Snippet { line: 2, column: 7, width: 8, text: "key = \"日本 x\"".to_owned() });
         let eof = Snippet::new(src, src.len()..src.len());
         assert_eq!((eof.line, eof.column, eof.width, eof.text.as_str()), (4, 1, 1, ""));
     }

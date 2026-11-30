@@ -359,7 +359,7 @@ fn ls_human(config: &Path, abbreviations: &[AbbrJson], p: Paint) -> String {
         let add = p.paint(BOLD, "abx add gs 'git status'");
         return format!("no abbreviations in {}\nadd one with {add}\n", config.display());
     }
-    let width = abbreviations.iter().map(|a| a.key.chars().count()).max().unwrap_or(0);
+    let width = abbreviations.iter().map(|a| ui::width(a.key)).max().unwrap_or(0);
     let mut out = String::new();
     for scope in [Scope::Command, Scope::Global] {
         let mut rows = abbreviations.iter().filter(|a| a.scope == scope).peekable();
@@ -371,7 +371,7 @@ fn ls_human(config: &Path, abbreviations: &[AbbrJson], p: Paint) -> String {
         }
         let _ = writeln!(out, "{}", p.paint(BOLD, scope.as_str()));
         for a in rows {
-            let pad = width - a.key.chars().count();
+            let pad = width - ui::width(a.key);
             let _ =
                 writeln!(out, "  {}{:pad$}  {}", p.paint(KEY, a.key), "", ui::raw_expansion(&a.expand, p));
         }

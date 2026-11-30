@@ -6,6 +6,7 @@ use std::path::Path;
 
 use clap::ValueEnum;
 use serde::Serialize;
+use unicode_width::UnicodeWidthChar;
 
 use crate::error::{Error, Snippet};
 
@@ -78,6 +79,12 @@ impl Status {
     }
 }
 
+/// How many terminal columns `s` takes: two for a wide character such as 日, none for a combining
+/// mark.
+pub fn width(s: &str) -> usize {
+    s.chars().map(|c| c.width().unwrap_or(0)).sum()
+}
+
 /// `n` and the noun, plural unless `n` is 1.
 pub fn count(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
@@ -141,9 +148,14 @@ fn snippet(out: &mut String, p: Paint, path: &Path, at: &Snippet, label: &str) {
     let _ = writeln!(out, "{pad}{} {}:{}:{}", p.paint(GUTTER, "-->"), path.display(), at.line, at.column);
     let _ = writeln!(out, "{pad} {bar}");
     let _ = writeln!(out, "{} {bar} {}", p.paint(GUTTER, &number), at.text);
-    // A tab stays a tab so the carets line up under it.
-    let indent: String =
-        at.text.chars().take(at.column - 1).map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
+    // A tab stays a tab so the carets line up under it. A wide character such as 日 takes two
+    // spaces.
+    let indent: String = at
+        .text
+        .chars()
+        .take(at.column - 1)
+        .map(|c| if c == '\t' { "\t".to_owned() } else { " ".repeat(c.width().unwrap_or(0)) })
+        .collect();
     let marker = format!("{} {label}", "^".repeat(at.width));
     let _ = writeln!(out, "{pad} {bar} {indent}{}", p.paint(ERROR, marker.trim_end()));
 }
