@@ -7,6 +7,8 @@
 #     This is the work abx adds to a Space, ; | & or Enter keypress.
 # (b) _abx_sync per prompt when nothing changed (stat calls plus one short read).
 # (c) Added startup: `zsh -i -c exit` with the cached loader in .zshrc versus an empty .zshrc.
+# (d) With both [options] highlights on: the zle-line-pre-redraw hook per redraw, and a trigger
+#     key that expands and marks the expansion.
 # Every figure is the median of several rounds, with the range, and each case checks that the
 # expansion actually happened.
 
@@ -54,16 +56,18 @@ stats() {
   printf '%.3f | %.3f to %.3f' $(( s[(${#s} + 1) / 2] / 1e3 )) $(( s[1] / 1e3 )) $(( s[-1] / 1e3 ))
 }
 
-# Time N calls of $1 (a function name) with LBUFFER=$2. Sets REPLY to total nanoseconds and
-# leaves LBUFFER as the last call left it.
+# Time N runs of the command $2... with LBUFFER=$1 and the cursor at its end. Sets REPLY to
+# total nanoseconds and leaves LBUFFER as the last call left it.
 time_loop() {
-  local fn=$1 input=$2
+  local input=$1
+  shift
   integer i
   float t0=$EPOCHREALTIME
   for (( i = 0; i < N; i++ )); do
     LBUFFER=$input
     RBUFFER=
-    $fn
+    CURSOR=${#input}
+    "$@"
   done
   integer ns=$(( (EPOCHREALTIME - t0) * 1e9 ))
   REPLY=$ns
@@ -91,9 +95,9 @@ typeset -A samples
 integer r base total
 for (( r = 1; r <= ROUNDS; r++ )); do
   for c in $cases; do
-    time_loop noop $input[$c]
+    time_loop $input[$c] noop
     base=$REPLY
-    time_loop _abx_expand $input[$c]
+    time_loop $input[$c] _abx_expand
     total=$REPLY
     if [[ $LBUFFER != $want[$c] ]]; then
       print -u2 -r -- "bench: $c did not expand as expected: got ${(qqqq)LBUFFER}"
@@ -114,6 +118,48 @@ for (( r = 1; r <= ROUNDS; r++ )); do
   for (( i = 0; i < 2000; i++ )); do _abx_sync; done
   ns=$(( (EPOCHREALTIME - t0) * 1e9 / 2000 ))
   sync_samples+=($ns)
+done
+
+# (d) Highlighting on. Outside zle, region_highlight and CURSOR are plain parameters, so this
+# times abx's shell code but not zle parsing the entries or redrawing.
+hl_config=${ABX_CONFIG:h}/highlight.toml
+print -r -- $'[options]\nhighlight_pending = true\nhighlight_expanded = true\n'"$(<$ABX_CONFIG)" > $hl_config
+ABX_CONFIG=$hl_config $ABX_BIN init zsh > $T/highlight.zsh || exit 1
+source $T/highlight.zsh
+typeset -A hl_input hl_want
+hl_input=(
+  hook-hit  'sudo c50'
+  hook-miss 'echo hello'
+  hook-long "echo $long | c7"
+  expand    'sudo c50'
+)
+# The region_highlight each case must leave: the word left of the cursor, or the expansion.
+hl_want=(
+  hook-hit  '5 8 underline memo=abx'
+  hook-miss ''
+  hook-long "$(( ${#hl_input[hook-long]} - 2 )) ${#hl_input[hook-long]} underline memo=abx"
+  expand    "5 ${#want[hit-command]} bold memo=abx"
+)
+hl_cases=(hook-hit hook-miss hook-long expand)
+typeset -A hl_samples
+for (( r = 1; r <= ROUNDS; r++ )); do
+  for c in $hl_cases; do
+    region_highlight=() _abx_hl=0 _abx_hl_keep=0
+    time_loop $hl_input[$c] noop
+    base=$REPLY
+    if [[ $c == expand ]]; then
+      time_loop $hl_input[$c] _abx_expand key
+      [[ $LBUFFER == $want[hit-command] ]] || { print -u2 -r -- "bench: $c did not expand"; exit 1; }
+    else
+      time_loop $hl_input[$c] _abx_redraw
+    fi
+    total=$REPLY
+    if [[ ${(j:;:)region_highlight} != $hl_want[$c] ]]; then
+      print -u2 -r -- "bench: $c left region_highlight ${(qqqq)region_highlight}, want ${(qqqq)hl_want[$c]}"
+      exit 1
+    fi
+    hl_samples[$c]+=" $(( (total - base) / N ))"
+  done
 done
 
 # (c) Startup, alternating with and without abx so drift hits both sides.
@@ -169,3 +215,16 @@ print -r -- "| with cached loader | $(stats $with) |"
 print -r -- "| added (paired difference) | $(stats $added) |"
 print
 printf '`abx init zsh --output` for 100 abbreviations, one run including fork and exec: %.2f ms.\n' $(( init_ns / 1e6 ))
+print
+print -r -- "### (d) Highlighting on"
+print
+print -r -- "\`highlight_pending\` and \`highlight_expanded\` on. The hook rows are one run of the"
+print -r -- "\`zle-line-pre-redraw\` hook. The expand row is a trigger key that expands \`c50\` and marks it."
+print -r -- "zle's own parsing of \`region_highlight\` and the redraw are not included. Median of $ROUNDS rounds"
+print -r -- "of $N calls each, minus an empty loop. Unit: microseconds."
+print
+print -r -- "| case | input | median | range |"
+print -r -- "| --- | --- | --- | --- |"
+for c in $hl_cases; do
+  print -r -- "| $c | \`${hl_input[$c][1,24]}${${hl_input[$c][25,-1]}:+…}\` | $(stats ${=hl_samples[$c]}) |"
+done
