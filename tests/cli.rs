@@ -396,6 +396,13 @@ fn init_output_writes_a_cache_whose_generation_follows_the_config() {
     env.json(&["init", "zsh", "--output", cache_s], 0);
     assert_eq!(first_line(&cache), gen1, "same config, same generation");
 
+    // The startup check records the abx on PATH outside the generation, so a rebuild that finds
+    // another abx there reloads no open shell.
+    let status = env.cmd(&["init", "zsh", "--output", cache_s]).env("PATH", env.dir.path()).status();
+    assert!(status.unwrap().success());
+    assert_eq!(first_line(&cache), gen1, "the abx on PATH is no part of the generation");
+    assert!(fs::read_to_string(&cache).unwrap().contains("[[ -z $exe &&\n"), "no abx on PATH");
+
     env.json(&["add", "gd", "git diff"], 0);
     env.json(&["init", "zsh", "--output", cache_s], 0);
     assert_ne!(first_line(&cache), gen1);

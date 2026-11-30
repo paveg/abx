@@ -61,8 +61,9 @@ programs.abx = {
 The module loads abx in `.zshrc` after the default `initContent` and before
 zsh-syntax-highlighting, so skip `abx setup --write`. `settings` becomes a read-only
 `~/.config/abx/config.toml`, checked at build time, and `abx add` cannot edit it. Leave
-`settings` out to keep a config that `abx add` edits. `home-manager switch` rebuilds the cache,
-and open shells reload it at the next prompt. `homeManagerModules.default` is the same module.
+`settings` out to keep a config that `abx add` edits. After `home-manager switch` changes abx or
+`settings`, the next new shell rebuilds the cache, and open shells reload it at their next prompt.
+`homeManagerModules.default` is the same module.
 
 ### Cargo
 
@@ -236,7 +237,7 @@ because plain `alias` output does not mark global aliases. Suffix aliases are sk
 | `abx check` | Validate the config. Warn when a key hides a program on `PATH` or is in both scopes. |
 | `abx import zsh-abbr [FILE] [--force] [--dry-run]` | Import zsh-abbr user abbreviations from FILE, or from stdin. |
 | `abx import aliases [--force] [--dry-run]` | Import `alias -L` output from stdin. |
-| `abx init zsh [--output FILE \| --print-loader]` | Print the zsh script, write it to a cache file, or print the loader. |
+| `abx init zsh [--output FILE \| --print-loader]` | Print the zsh script, write it to a cache file, or print the loader. `--output` also writes `FILE.stamp`, which the startup check reads. |
 | `abx schema` | Print the JSON Schema of the config. |
 | `abx` | Print a short guide. |
 
@@ -259,11 +260,15 @@ that expand them.
   looks it up in one or two arrays. Only on a match does it check command position and ask zsh's
   lexer whether the word is inside a quote. No process starts.
 - **Startup.** The loader sources a cached script of about 9 KB for 100 abbreviations and copies
-  the main keymap. It runs `abx` only when the cache does not exist.
+  the main keymap. The script then checks with zsh tests that the shell would run the same `abx`
+  file and read the same config file as the `abx` that built it, and that `ABX_CONFIG`,
+  `XDG_CONFIG_HOME` and `HOME` hold the values that chose the config. So a new shell picks up an
+  upgrade or a home-manager switch, even when the new files keep an old mtime. The check takes
+  about 0.1 ms. Startup runs `abx` only when the cache does not exist or a check fails.
 - **Reload.** Before each prompt, a `precmd` hook compares file times with the zsh `-nt` test.
   When the config or the `abx` binary is newer than the cache, or an upgrade has deleted the
-  `abx` that built it, the hook runs `abx` once to rebuild the cache. Every open shell then
-  sources the new cache at its next prompt.
+  `abx` that built it, the hook runs the `abx` on `PATH` once to rebuild the cache. Every open
+  shell then sources the new cache at its next prompt.
 
 | Key | Effect |
 | --- | --- |
@@ -293,8 +298,9 @@ Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
   position.
 - `abx expand` approximates zsh's lexer. It knows quotes and backslashes but not `$(` or `${`.
   The zsh widget uses zsh's own lexer.
-- The cache records the config path it was built from. After you change `ABX_CONFIG`, delete the
-  cache or run `abx init zsh --output` on it.
+- Shells that read different configs, through `ABX_CONFIG` or `XDG_CONFIG_HOME`, share one cache.
+  Each new shell rebuilds it for its own config, and open shells load that build at their next
+  prompt.
 - Live reload compares file times. On a file system with one-second timestamps, an edit in the
   same second as the cache write waits for the next edit.
 - `abx add` and `abx rm` edit only `[[abbr]]` tables. They read an `abbr = [...]` inline array

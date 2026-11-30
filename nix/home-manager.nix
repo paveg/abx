@@ -10,8 +10,6 @@ self:
 let
   cfg = config.programs.abx;
   toml = pkgs.formats.toml { };
-  configFile = "${config.xdg.configHome}/abx/config.toml";
-  cacheFile = "${config.xdg.cacheHome}/abx/init.zsh";
 in
 {
   options.programs.abx = {
@@ -60,16 +58,11 @@ in
 
     # abx must load after key bindings (530), oh-my-zsh, prezto and plugins (800 to 900) and the
     # default initContent (1000), and before zsh-syntax-highlighting (1200).
+    #
+    # No activation step rebuilds the cache. A new shell rebuilds it when the abx on PATH or the
+    # config file is another file than the one that built it.
     programs.zsh.initContent = lib.mkIf cfg.enableZshIntegration (
       lib.mkOrder 1190 "source ${cfg.package}/share/zsh/plugins/abx/abx.plugin.zsh"
     );
-
-    # Files in the Nix store all have the same mtime, and the abx that built the cache stays in the
-    # store after an upgrade. So the precmd hook sees neither a new config nor a new abx. Rebuild
-    # the cache here; every open shell reloads it at its next prompt.
-    home.activation.abx = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
-      run env ABX_CONFIG="''${ABX_CONFIG:-${configFile}}" ${lib.getExe cfg.package} init zsh \
-        --output "${cacheFile}" || warnEcho "abx: could not rebuild ${cacheFile}; run abx doctor"
-    '';
   };
 }

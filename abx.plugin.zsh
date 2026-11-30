@@ -20,7 +20,7 @@
 
 # The loader below is the one `abx init zsh --print-loader` prints. tests/cli.rs keeps them equal.
 # abx: fish-style abbreviations. Sources the cached script and runs abx only
-# when the cache is missing; the script regenerates itself when the config changes.
+# when the cache is missing; the script rebuilds itself when abx or the config changes.
 () {
   emulate -L zsh
   local cache=${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh

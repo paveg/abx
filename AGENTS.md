@@ -11,6 +11,18 @@ abx does.
   hook may run `abx` only when the cache is stale. Loading only copies the main keymap; the first
   non-expanding trigger key reads the previous bindings once, through a temp file (`$(<file)` and
   `zf_rm`), never a subshell.
+- **No fork at startup while the cache is fresh.** A cache's script ends its function with
+  `CHECK` from `src/zsh.rs`, which runs when a new shell sources the cache. It compares the facts
+  that `facts` in `src/main.rs` recorded, with zsh tests only: the first `abx` on PATH, its mtime
+  against `<cache>.stamp`, the config file, and the variables `config::locate` read. It runs
+  `abx` only when one differs. A reload, by the check or by the `precmd` hook, sets
+  `_abx_reload` and skips the check, so open shells with different variables never rebuild for
+  each other. `path_abx` in `src/main.rs` and the loop in `CHECK` must find the same file, or
+  every new shell rebuilds. The check is not part of the generation, so a rebuild that changes
+  only the facts reloads no open shell. zsh parses every byte of it at each start, so it names
+  paths through `_abx_conf` and `_abx_cache` instead of repeating them.
+- **One place decides each path.** The loader names the cache. `config::locate` names the config.
+  Nothing else computes them: the home-manager module has no activation step.
 - **One source of truth for line rules.** `SEPARATORS`, `PRECOMMANDS` and `KEYWORDS` in
   `src/line.rs` are emitted into the zsh script. Change them there, never in the zsh template.
   `at_command_position` in `src/line.rs` and `_abx_cmdpos` in `src/zsh.rs` walk the same states.

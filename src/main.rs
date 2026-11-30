@@ -54,7 +54,8 @@ enum Cmd {
     /// Print the zsh script, or write it to a cache file that reloads itself
     Init {
         shell: Shell,
-        /// Write the script to FILE and enable reloading when the config changes
+        /// Write the script to FILE and a stamp to FILE.stamp. The script rebuilds itself when
+        /// abx or the config changes
         #[arg(long, value_name = "FILE", conflicts_with = "print_loader")]
         output: Option<PathBuf>,
         /// Print the .zshrc snippet that sources the cached script
@@ -389,7 +390,7 @@ fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), E
         emit(json, &json!({"loader": zsh::LOADER}), || zsh::LOADER.to_owned());
         return Ok(());
     }
-    let config_path = config::default_path()?;
+    let (config_path, vars) = config::locate()?;
     let Some(output) = output else {
         let config = Config::load(config_path)?;
         let script = zsh::script(&config.abbrs, &config.options, None);
@@ -403,6 +404,7 @@ fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), E
     let bin = current_bin();
     let sync = zsh::Sync { config: &config_path, cache: &output, bin: &bin };
     let script = zsh::script(&config.abbrs, &config.options, Some(&sync));
+    let script = zsh::with_check(&script, &facts(&output, &config_path, vars));
     config::write_atomic(&output, script.as_bytes(), false)
         .map_err(|source| Error::Io { path: output.clone(), source })?;
     if json {
@@ -411,6 +413,67 @@ fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), E
         write_stdout(&to_json(&report));
     }
     Ok(())
+}
+
+/// What a new shell checks before it trusts the cache at `cache`: the abx it would run, and the
+/// config file and variables that abx would read. Always holds an `Exe` or `NoExe` fact.
+fn facts(cache: &Path, config: &Path, vars: config::PathVars) -> Vec<zsh::Fact> {
+    use zsh::Fact;
+    let mut facts = Vec::new();
+    match path_abx().and_then(|exe| Some((std::fs::canonicalize(&exe).ok()?, exe))) {
+        Some((canonical, exe)) => {
+            facts.push(Fact::Exe(canonical));
+            if stamp(cache, &exe) {
+                facts.push(Fact::ExeMtime);
+            }
+        }
+        None => facts.push(Fact::NoExe),
+    }
+    match std::fs::canonicalize(config) {
+        Ok(file) => {
+            facts.push(Fact::Config(file));
+            if std::fs::symlink_metadata(config).is_ok_and(|m| !m.is_symlink()) {
+                facts.push(Fact::ConfigNotSymlink);
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => facts.push(Fact::ConfigAbsent),
+        Err(_) => {}
+    }
+    for (name, value) in vars {
+        // A value that is not UTF-8 could not be written back as it is, and would never match.
+        let Ok(value) = value.map(std::ffi::OsString::into_string).transpose() else { continue };
+        facts.push(Fact::Var(name, value));
+    }
+    facts
+}
+
+/// The first `abx` on PATH, found the way the cache's startup check finds it: `$dir/abx` for each
+/// PATH entry `dir`, the first that is a file with an execute bit.
+fn path_abx() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = std::env::var_os("PATH").filter(|p| !p.is_empty())?;
+    path.as_bytes().split(|b| *b == b':').find_map(|dir| {
+        let mut exe = std::ffi::OsStr::from_bytes(dir).to_owned();
+        exe.push("/abx");
+        let exe = PathBuf::from(exe);
+        let meta = std::fs::metadata(&exe).ok()?;
+        (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(exe)
+    })
+}
+
+/// Give the cache's stamp file the mtime of `exe`, and say whether it got that mtime exactly. A
+/// file system with coarser timestamps would round it, and the check would never hold.
+fn stamp(cache: &Path, exe: &Path) -> bool {
+    let path = zsh::stamp_path(cache);
+    let stamped = || {
+        let mtime = std::fs::metadata(exe)?.modified()?;
+        std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
+        let file = std::fs::File::create(&path)?;
+        file.set_modified(mtime)?;
+        Ok::<_, io::Error>(file.metadata()?.modified()? == mtime)
+    };
+    stamped().unwrap_or(false)
 }
 
 fn touch(path: &Path) {

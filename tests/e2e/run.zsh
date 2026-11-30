@@ -300,7 +300,7 @@ t_plugin() {
   t_plugin_status=$?
   t_plugin_desc="status $t_plugin_status, stdout ${(qqqq)mapfile[$T/plugin.out]}, stderr ${(qqqq)mapfile[$T/plugin.err]}"
 }
-mkdir -p $T/nobin $T/archive $T/fakebin || exit 1
+mkdir -p $T/nobin $T/archive $T/counted || exit 1
 
 t_plugin $T/nobin $repo/abx.plugin.zsh
 integer ok=0
@@ -315,11 +315,16 @@ ok=0
   -r $T/plugin-cache/abx/init.zsh ]] && ok=1
 t_result 'the plugin uses the abx next to it, as a release archive unpacks it' $ok $t_plugin_desc
 
-# The test above built the cache, so loading must not run abx. This abx leaves a file if it runs.
-print -r -- $'#!/bin/sh\n: >"$0.ran"\nexit 1' >| $T/fakebin/abx && chmod +x $T/fakebin/abx || exit 1
-t_plugin $T/fakebin $repo/abx.plugin.zsh
+# Once a load has built the cache, the next load of the same plugin must not run abx. This abx
+# counts its runs.
+cp -- $repo/abx.plugin.zsh $T/counted/ &&
+  print -r -- $'#!/bin/sh\n: >>"$0.runs"\nexec '${(q)ABX_BIN}' "$@"' >| $T/counted/abx &&
+  chmod +x $T/counted/abx || exit 1
+t_plugin $T/nobin $T/counted/abx.plugin.zsh
+rm -f -- $T/counted/abx.runs
+t_plugin $T/nobin $T/counted/abx.plugin.zsh
 ok=0
-[[ $t_plugin_status == 0 && $mapfile[$T/plugin.out] == "1 $T/fakebin/abx" && ! -e $T/fakebin/abx.ran ]] && ok=1
+[[ $t_plugin_status == 0 && $mapfile[$T/plugin.out] == "1 $T/counted/abx" && ! -e $T/counted/abx.runs ]] && ok=1
 t_result 'the plugin runs no abx when the cache is fresh' $ok $t_plugin_desc
 
 # Options and paths the plugin and the loader must survive.
@@ -356,6 +361,104 @@ PATH=$T/noexec:${ABX_BIN:h}:/usr/bin:/bin XDG_CACHE_HOME=$T/noexec-cache ${comma
 hashed=(${(f)mapfile[$T/plugin.out]})
 t_result 'the plugin hashes no more than abx' $(( ${#hashed} <= 1 )) \
   "${#hashed} hashed commands, first ${(qqqq)hashed[1]-}, stderr: ${(qqqq)mapfile[$T/plugin.err]}"
+
+# A new shell trusts a cache only while it would run the same abx and read the same config. Each
+# shell below starts with only the environment given. $1 is PATH; the rest are more variables.
+# It prints what gs expands to and the abx that built the cache it loaded. T_POST runs after the
+# loader, as commands at the prompt would.
+t_new() {
+  env -i HOME=$T/id/home TERM=dumb PATH=$1 "${@[2,-1]}" ${commands[zsh]:-zsh} -fc \
+    'eval "${T_PRE-}"; source $0; eval "${T_POST-}"; print -rn -- "${_abx_cmd[gs]-}|${_abx_bin-}"' \
+    $T/loader.zsh >| $T/new.out 2>| $T/new.err
+  t_new_out=$mapfile[$T/new.out]
+  t_new_desc="stdout ${(qqqq)t_new_out}, stderr ${(qqqq)mapfile[$T/new.err]}"
+}
+# t_abbr FILE KEY EXPANSION: write a config with one abbreviation.
+t_abbr() {
+  mkdir -p ${1:h} && print -r -- "[[abbr]]"$'\n'"key = \"$2\""$'\n'"expand = \"$3\"" >| $1 || exit 1
+}
+id=$T/id
+mkdir -p $id/home $id/v1 $id/v2 $id/prof $id/arch $id/conf $id/rec || exit 1
+cp -- $ABX_BIN $id/v1/abx && cp -- $ABX_BIN $id/v2/abx && cp -- $ABX_BIN $id/arch/abx || exit 1
+touch -t 200001010000 $id/v1/abx $id/v2/abx && touch -t 200101010000 $id/arch/abx || exit 1
+t_abbr $id/c.toml gs 'git status'
+
+# nix profile, Homebrew and home-manager switch a symlink to an abx that keeps an old mtime.
+ln -s $id/v1/abx $id/prof/abx || exit 1
+t_new $id/prof ABX_CONFIG=$id/c.toml XDG_CACHE_HOME=$id/cache1
+ln -sf $id/v2/abx $id/prof/abx || exit 1
+t_new $id/prof ABX_CONFIG=$id/c.toml XDG_CACHE_HOME=$id/cache1
+ok=0
+[[ $t_new_out == "git status|$id/v2/abx" ]] && ok=1
+t_result 'a new shell rebuilds the cache when the abx on PATH leads to another file' $ok $t_new_desc
+
+# An archive unpacked over the old abx gives the new one the release's mtime, which can be older.
+# This new abx leaves a file when it runs.
+t_new $id/arch ABX_CONFIG=$id/c.toml XDG_CACHE_HOME=$id/cache2
+print -r -- $'#!/bin/sh\n: >"$0.ran"\nexec '${(q)ABX_BIN}' "$@"' >| $id/abx.new && chmod +x $id/abx.new &&
+  touch -t 200001010000 $id/abx.new && mv -f $id/abx.new $id/arch/abx || exit 1
+t_new $id/arch ABX_CONFIG=$id/c.toml XDG_CACHE_HOME=$id/cache2
+ok=0
+[[ $t_new_out == "git status|"* && -e $id/arch/abx.ran ]] && ok=1
+t_result 'a new shell rebuilds the cache when its abx was replaced by one with an older mtime' $ok $t_new_desc
+rm -f -- $id/arch/abx.ran
+t_new $id/arch ABX_CONFIG=$id/c.toml XDG_CACHE_HOME=$id/cache2
+ok=0
+[[ $t_new_out == "git status|"* && ! -e $id/arch/abx.ran ]] && ok=1
+t_result 'a cache rebuilt by a wrapper script is fresh for the next shell' $ok $t_new_desc
+
+# home-manager points the config at another file in the Nix store, where every mtime is the same.
+t_abbr $id/store1/c.toml gs 'git status'
+t_abbr $id/store2/c.toml gs 'git switch'
+touch -t 200001010000 $id/store1/c.toml $id/store2/c.toml && ln -s $id/store1/c.toml $id/conf/c.toml || exit 1
+t_new $id/prof ABX_CONFIG=$id/conf/c.toml XDG_CACHE_HOME=$id/cache3
+ln -sf $id/store2/c.toml $id/conf/c.toml || exit 1
+t_new $id/prof ABX_CONFIG=$id/conf/c.toml XDG_CACHE_HOME=$id/cache3
+ok=0
+[[ $t_new_out == "git switch|"* ]] && ok=1
+t_result 'a new shell rebuilds the cache when the config path leads to another file' $ok $t_new_desc
+
+# The variables that choose the config: a shell started with others reads another config.
+t_abbr $id/x1/abx/config.toml gs one
+t_abbr $id/x2/abx/config.toml gs two
+t_new $id/prof XDG_CONFIG_HOME=$id/x1 XDG_CACHE_HOME=$id/cache4
+t_new $id/prof XDG_CONFIG_HOME=$id/x2 XDG_CACHE_HOME=$id/cache4
+ok=0
+[[ $t_new_out == "two|"* ]] && ok=1
+t_result 'a new shell rebuilds the cache when XDG_CONFIG_HOME changed' $ok $t_new_desc
+t_new $id/prof XDG_CONFIG_HOME=$id/x2 ABX_CONFIG=$id/c.toml XDG_CACHE_HOME=$id/cache4
+ok=0
+[[ $t_new_out == "git status|"* ]] && ok=1
+t_result 'a new shell rebuilds the cache when ABX_CONFIG changed' $ok $t_new_desc
+
+# A fresh cache runs no abx, however the config is reached. This abx counts its runs.
+print -r -- $'#!/bin/sh\n: >>"$0.runs"\nexec '${(q)ABX_BIN}' "$@"' >| $id/rec/abx && chmod +x $id/rec/abx || exit 1
+for pre in '' 'XDG_CONFIG_HOME=$T_X' 'XDG_CONFIG_HOME=$T_X; ABX_CONFIG=$T_C'; do
+  t_new $id/rec T_PRE=$pre T_X=$id/x1 T_C=$id/conf/c.toml XDG_CACHE_HOME=$id/cache5
+  rm -f -- $id/rec/abx.runs
+  t_new $id/rec T_PRE=$pre T_X=$id/x1 T_C=$id/conf/c.toml XDG_CACHE_HOME=$id/cache5
+  t_new $id/rec T_PRE=$pre T_X=$id/x1 T_C=$id/conf/c.toml XDG_CACHE_HOME=$id/cache5
+  ok=0
+  [[ $t_new_out == *'|'?* && ! -e $id/rec/abx.runs ]] && ok=1
+  t_result "a fresh cache runs no abx, with ${${pre:+unexported $pre}:-nothing} set in the shell" $ok $t_new_desc
+done
+t_abbr "$id/it's x/abx/config.toml" gs quoted
+t_new $id/rec XDG_CONFIG_HOME="$id/it's x" XDG_CACHE_HOME="$id/it's cache"
+rm -f -- $id/rec/abx.runs
+t_new $id/rec XDG_CONFIG_HOME="$id/it's x" XDG_CACHE_HOME="$id/it's cache"
+ok=0
+[[ $t_new_out == "quoted|"* && ! -e $id/rec/abx.runs ]] && ok=1
+t_result 'a fresh cache runs no abx when its paths hold a quote and a space' $ok $t_new_desc
+
+# A shell that was open across an upgrade: the next config edit rebuilds with the abx on PATH,
+# not with the one that built the cache.
+ln -sf $id/v1/abx $id/prof/abx || exit 1
+t_abbr $id/c6.toml gs 'git status'
+t_new $id/prof:$PATH ABX_CONFIG=$id/c6.toml XDG_CACHE_HOME=$id/cache6 V2=$id/v2/abx T_POST='
+  ln -sf $V2 ${commands[abx]}; touch -t 200001010000 $_abx_cache; abx add gd "git diff" >/dev/null; _abx_sync'
+ok=0
+[[ $t_new_out == "git status|$id/v2/abx" ]] && ok=1
+t_result 'the precmd hook rebuilds with the abx on PATH' $ok $t_new_desc
 
 print -r -- "1..$total"
 exit $(( fails > 0 ))

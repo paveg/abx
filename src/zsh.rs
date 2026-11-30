@@ -45,10 +45,10 @@ pub struct Sync<'a> {
     pub bin: &'a Path,
 }
 
-/// The `.zshrc` snippet. It sources the cache and runs abx only when the cache is missing; the
-/// cached script's precmd hook handles a config that changed since.
+/// The `.zshrc` snippet. It sources the cache and runs abx only when the cache is missing. The
+/// cached script rebuilds itself when abx or the config changed since: see [`CHECK`] and `SYNC`.
 pub const LOADER: &str = r##"# abx: fish-style abbreviations. Sources the cached script and runs abx only
-# when the cache is missing; the script regenerates itself when the config changes.
+# when the cache is missing; the script rebuilds itself when abx or the config changes.
 () {
   emulate -L zsh
   local cache=${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh
@@ -77,7 +77,7 @@ pub fn built_by(script: &str) -> Option<&str> {
     Some(line.split_once(". ").map_or(line, |(version, _)| version))
 }
 
-/// The binary a cache script records in `_abx_bin`: the one its precmd hook runs.
+/// The binary a cache script records in `_abx_bin`: the abx that built it.
 pub fn recorded_bin(script: &str) -> Option<PathBuf> {
     let rest = &script[script.find(SYNC_VARS)? + SYNC_VARS.len()..];
     let (_, rest) = unquote(rest)?;
@@ -305,23 +305,91 @@ const UNHOOK: &str = r##"
 const SYNC_VARS: &str = "\n  typeset -g _abx_conf=";
 
 const SYNC: &str = r##"
-  # Before each prompt: regenerate the cache if the config or abx changed, then reload it if
-  # this shell runs an older generation. Costs a few stat calls and one short read. -nt is false
-  # when either file is missing, so the negated test also rebuilds when an upgrade has deleted
-  # the abx that built the cache, at no extra stat.
+  # Before each prompt: rebuild the cache with the abx on PATH if the config or the abx that
+  # built it is newer, then reload it if this shell runs an older generation. Costs a few stat
+  # calls and one short read. -nt is false when either file is missing, so the negated test also
+  # rebuilds when an upgrade has deleted the abx that built the cache, at no extra stat. The
+  # reload sets _abx_reload, which skips the check a new shell makes.
   _abx_sync() {
     emulate -L zsh
     if [[ ! -e $_abx_cache || $_abx_conf -nt $_abx_cache || ! $_abx_cache -nt $_abx_bin ]]; then
-      local bin=$_abx_bin
-      [[ -x $bin ]] || bin=abx
-      ABX_CONFIG=$_abx_conf $bin init zsh --output $_abx_cache || return 0
+      abx init zsh --output $_abx_cache || return 0
     fi
-    local head
+    local head _abx_reload
     { IFS= read -r head <$_abx_cache; } 2>/dev/null
     [[ $head == "# abx $_abx_gen" ]] || source $_abx_cache
   }
   (( ${precmd_functions[(Ie)_abx_sync]} )) || precmd_functions+=(_abx_sync)
 "##;
+
+/// A fact about the files and variables that chose what built a cache. A new shell trusts the
+/// cache while every fact holds. `$exe` is the first `abx` on the shell's PATH. The facts name
+/// the config and the cache through `_abx_conf` and `_abx_cache`, which the script sets, because
+/// the shell parses every byte of the check at each start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fact {
+    /// `$exe` is this file.
+    Exe(PathBuf),
+    /// `$exe` has the mtime of the cache's [`stamp_path`]. It catches an abx replaced at the
+    /// same path.
+    ExeMtime,
+    /// No abx was on PATH.
+    NoExe,
+    /// The config path leads to this file.
+    Config(PathBuf),
+    /// The config path is not a symlink.
+    ConfigNotSymlink,
+    /// Nothing is at the config path.
+    ConfigAbsent,
+    /// The variable is exported with this value, or is not exported when `None`. abx sees only
+    /// exported variables.
+    Var(&'static str, Option<String>),
+}
+
+impl Fact {
+    fn test(&self) -> String {
+        match self {
+            Fact::Exe(p) => format!("$exe -ef {}", quote(&p.to_string_lossy())),
+            Fact::ExeMtime => "! $exe -nt $_abx_cache.stamp && ! $_abx_cache.stamp -nt $exe".to_owned(),
+            Fact::NoExe => "-z $exe".to_owned(),
+            Fact::Config(p) => format!("$_abx_conf -ef {}", quote(&p.to_string_lossy())),
+            Fact::ConfigNotSymlink => "! -L $_abx_conf".to_owned(),
+            Fact::ConfigAbsent => "! -e $_abx_conf".to_owned(),
+            Fact::Var(name, Some(v)) => format!("${{(t){name}}} == *export* && ${name} == {}", quote(v)),
+            Fact::Var(name, None) => format!("${{(t){name}}} != *export*"),
+        }
+    }
+}
+
+/// The file next to the cache whose mtime is the mtime of the abx that built the cache.
+pub fn stamp_path(cache: &Path) -> PathBuf {
+    let mut path = cache.as_os_str().to_owned();
+    path.push(".stamp");
+    path.into()
+}
+
+/// The end of the script's function in a cache, after the precmd hook. It runs when a new shell
+/// sources the cache, and costs no function call of its own. [`with_check`] adds it after the
+/// generation is taken, so it changes no generation.
+const CHECK: &str = r##"
+  # A new shell rebuilds this file for another abx or config.
+  (( ${+_abx_reload} )) && return
+  local exe
+  for exe in $^path/abx; do [[ -f $exe && -x $exe ]] && break; exe=; done
+  [[ -n $exe ]] || return
+  [[ @FACTS@ ]] && return
+  local _abx_reload
+  $exe init zsh --output $_abx_cache && source $_abx_cache
+"##;
+
+/// `script`, a cache's script from [`script`] with a [`Sync`], with the startup check at the end
+/// of its function. The check holds while every fact does.
+pub fn with_check(script: &str, facts: &[Fact]) -> String {
+    let tests: Vec<String> = facts.iter().map(Fact::test).collect();
+    let check = CHECK.replace("@FACTS@", &tests.join(" &&\n    "));
+    let body = script.strip_suffix("}\n").unwrap_or(script);
+    format!("{body}{check}}}\n")
+}
 
 /// The whole script. The first line, `# abx <generation>`, changes whenever anything below it
 /// changes; the precmd hook compares it to decide whether to reload.
