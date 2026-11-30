@@ -116,8 +116,30 @@ const WIDGETS: &str = r##"
     _abx_expand ${_abx_hooked+key}
     case $? in
       (0) zle .self-insert ;;
-      (1) zle ${_abx_next[$KEYS]:-.self-insert} ;;
+      (1)
+        (( ${+_abx_next} )) || _abx_next_init
+        zle ${_abx_next[$KEYS]:-.self-insert} ;;
     esac
+  }
+
+  # Record what each trigger key ran before abx, from the _abx_prev keymap. A builtin widget such
+  # as magic-space is recorded by its dot name: plugins that wrap every widget also wrap
+  # abx-expand, so they would otherwise run twice. bindkey can only print, so its output goes
+  # through a temp file: $(<file) and zf_rm run in this shell, so even this one-time read forks
+  # nothing.
+  _abx_next_init() {
+    emulate -L zsh
+    typeset -gA _abx_next
+    local line w k f=${TMPPREFIX:-/tmp/zsh}abx.$$
+    { for k in ' ' ';' '|' '&'; do bindkey -M _abx_prev $k; done } >| $f 2>/dev/null
+    local -a lines=(${(f)"$(<$f)"})
+    zmodload -F zsh/files b:zf_rm 2>/dev/null && zf_rm -f -- $f
+    for line in $lines; do
+      w=${line##* } k=${line[2]}
+      [[ $line == \"?\"\ * && $w != (abx-expand|undefined-key) ]] && (( ${+widgets[$w]} )) || continue
+      (( ${+widgets[.$w]} )) && w=.$w
+      _abx_next[$k]=$w
+    done
   }
 
   _abx_widget_space() {
@@ -143,21 +165,10 @@ const WIDGETS: &str = r##"
         typeset -g _abx_accept=.accept-line ;;
     esac
     zle -N accept-line _abx_widget_accept
-    # Record what each trigger key runs in the main keymap. A builtin widget such as magic-space
-    # is recorded by its dot name: plugins that wrap every widget also wrap abx-expand, so they
-    # would otherwise run twice. bindkey can only print, so its output goes through a temp file:
-    # $(<file) and zf_rm run in this shell, which keeps startup free of forks.
-    typeset -gA _abx_next
-    local line w k km f=${TMPPREFIX:-/tmp/zsh}abx.$$
-    { for k in ' ' ';' '|' '&'; do bindkey -M main $k; done } >| $f
-    local -a lines=(${(f)"$(<$f)"})
-    zmodload -F zsh/files b:zf_rm 2>/dev/null && zf_rm -f -- $f
-    for line in $lines; do
-      w=${line##* } k=${line[2]}
-      [[ $line == \"?\"\ * && $w != (abx-expand|undefined-key) ]] && (( ${+widgets[$w]} )) || continue
-      (( ${+widgets[.$w]} )) && w=.$w
-      _abx_next[$k]=$w
-    done
+    # A copy of the main keymap as it was before abx binds its keys. The first key that does not
+    # expand reads from it what to run (_abx_next_init), so loading does no I/O.
+    bindkey -N _abx_prev main
+    local k km
     for km in emacs viins; do
       for k in ' ' ';' '|' '&'; do
         bindkey -M $km $k abx-expand
