@@ -57,11 +57,12 @@ pub const LOADER: &str = r##"# abx: fish-style abbreviations. Sources the cached
 "##;
 
 /// The cache file the loader uses: `${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh`, read the way
-/// zsh reads that expansion, where an empty variable counts as unset.
+/// zsh reads that expansion, where an empty variable counts as unset. It is made absolute the way
+/// `abx init zsh --output` makes the path the loader passes, so both name the file alike.
 pub fn cache_path() -> Option<PathBuf> {
     let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let dir = var("XDG_CACHE_HOME").or_else(|| var("HOME").map(|h| h.join(".cache")))?;
-    Some(dir.join("abx/init.zsh"))
+    std::path::absolute(dir.join("abx/init.zsh")).ok()
 }
 
 /// The generation a script was built with, from its first line, `# abx <generation>`.

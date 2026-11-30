@@ -906,3 +906,21 @@ fn doctor_warns_only_about_bindkey_of_a_trigger_key() {
     let lines = format!("line {}, {}, {} may rebind", first, first + 1, first + 2);
     assert!(check["message"].as_str().unwrap().contains(&lines), "{check}");
 }
+
+#[test]
+fn doctor_checks_the_cache_the_loader_writes_however_its_path_is_spelled() {
+    let env = Env::new();
+    env.json(&["add", "gs", "git status"], 0);
+    let home = env.dir.path();
+    for xdg in [format!("{}/./xc", home.display()), format!("{}//xc", home.display()), "rc".to_owned()] {
+        let run = |args: &[&str]| {
+            let mut cmd = env.cmd(args);
+            cmd.env("XDG_CACHE_HOME", &xdg).env("PATH", home.join("no-bin")).current_dir(home);
+            cmd.output().unwrap()
+        };
+        // What the loader runs: ${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh, as written.
+        assert!(run(&["init", "zsh", "--output", &format!("{xdg}/abx/init.zsh")]).status.success());
+        let r: Value = serde_json::from_slice(&run(&["--json", "doctor"]).stdout).unwrap();
+        assert_eq!(r["checks"][1]["status"], "pass", "{xdg}: {r}");
+    }
+}
