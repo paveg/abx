@@ -1,0 +1,186 @@
+#!/usr/bin/env zsh
+# End-to-end tests: start an interactive zsh under zsh/zpty with the abx loader in its .zshrc,
+# type keys, and check what abx's widgets left in the line.
+#
+#   ABX_BIN=/path/to/abx zsh -f tests/e2e/run.zsh
+#
+# The child shell reports through files, not terminal output: ^Xr writes $BUFFER and $CURSOR
+# and clears the line, preexec writes the line about to run, and zle-line-init marks each new
+# prompt so keys are only sent while ZLE is reading. Output is TAP.
+
+emulate -R zsh
+zmodload zsh/zpty zsh/zselect zsh/datetime zsh/mapfile || exit 1
+
+if [[ ! -x ${ABX_BIN-} ]]; then
+  print -u2 -r -- "ABX_BIN must point to the abx binary"
+  exit 1
+fi
+ABX_BIN=${ABX_BIN:A}
+T=$(mktemp -d "${TMPDIR:-/tmp}/abx-e2e.XXXXXX") || exit 1
+T=${T:A}
+trap 'zpty -d abx 2>/dev/null; rm -rf -- $T' EXIT
+
+export HOME=$T/home ZDOTDIR=$T/home XDG_CONFIG_HOME=$T/config XDG_CACHE_HOME=$T/cache
+export ABX_CONFIG=$T/config/abx/config.toml TERM=xterm COLUMNS=200 LINES=50
+path=(${ABX_BIN:h} $path)
+mkdir -p $HOME || exit 1
+
+cfg() {
+  $ABX_BIN "$@" >/dev/null || { print -u2 -r -- "setup failed: abx $*"; exit 1; }
+}
+
+# Quotes, $, backticks, backslash, history characters, %%, a tab and a newline.
+special_raw='echo '\''it'\''"'\''"'\''s'\'' "$HOME" `id` $(x) \ !! 100%% done'$'\t''tab'$'\n''line2 ;|&'
+special_want=${special_raw//\%\%/%}
+
+cfg add gs 'git status'
+cfg add gcm 'git commit -m "%"'
+cfg add G '| grep' --global
+cfg add .. 'cd ..'
+cfg add 'g*' 'echo glob'
+cfg add sp $special_raw
+
+{
+  print -r -- "typeset -g T=${(q)T}"
+  cat <<'EOF'
+PS1='abx-e2e> '
+bindkey -e
+# A user accept-line wrapper defined before abx loads; abx must keep calling it.
+_t_user_accept() { : >| $T/user-accept; zle .accept-line; }
+zle -N accept-line _t_user_accept
+EOF
+  $ABX_BIN init zsh --print-loader
+  cat <<'EOF'
+typeset -gi _t_n=0 _t_inits=0
+_t_report() {
+  (( ++_t_n ))
+  print -rn -- $BUFFER >| $T/r$_t_n.buf
+  print -rn -- $CURSOR >| $T/r$_t_n.cur
+  : >| $T/r$_t_n.done
+  BUFFER=
+}
+zle -N _t_report
+bindkey '^Xr' _t_report
+_t_line_init() { : >| $T/init$(( ++_t_inits )); }
+zle -N zle-line-init _t_line_init
+preexec() {
+  (( ++_t_n ))
+  print -rn -- ${1%$'\n'} >| $T/r$_t_n.buf
+  print -rn -- -1 >| $T/r$_t_n.cur
+  : >| $T/r$_t_n.done
+}
+git() { :; }
+EOF
+} > $HOME/.zshrc
+
+integer n=0 inits=0 fails=0 total=0
+
+t_drain() {
+  local chunk
+  while zpty -rt abx chunk 2>/dev/null; do :; done
+  return 0
+}
+
+# Wait up to 10 s for file $1, draining the terminal meanwhile.
+t_wait_file() {
+  float deadline=$(( EPOCHREALTIME + 10 ))
+  until [[ -e $1 ]]; do
+    t_drain
+    (( EPOCHREALTIME < deadline )) || return 1
+    zselect -t 1
+  done
+  return 0
+}
+
+t_ready() {
+  (( ++inits ))
+  if ! t_wait_file $T/init$inits; then
+    print -r -- "Bail out! zle did not start reading line $inits"
+    exit 1
+  fi
+}
+
+t_result() {
+  local name=$1
+  shift
+  (( ++total ))
+  if (( $1 )); then
+    print -r -- "ok $total - $name"
+  else
+    print -r -- "not ok $total - $name"
+    shift
+    local line
+    for line in "$@"; do print -r -- "#   $line"; done
+    (( ++fails ))
+  fi
+}
+
+# t_expect NAME WANT [CURSOR]: check the next report against WANT and, if given, CURSOR.
+t_expect() {
+  local name=$1 want=$2 want_cursor=${3-}
+  (( ++n ))
+  if ! t_wait_file $T/r$n.done; then
+    t_result $name 0 "no report from the shell"
+    return
+  fi
+  local got=$mapfile[$T/r$n.buf] cursor=$mapfile[$T/r$n.cur]
+  integer pass=0
+  [[ $got == "$want" && ( -z $want_cursor || $cursor == $want_cursor ) ]] && pass=1
+  t_result $name $pass "want: ${(qqqq)want} cursor ${want_cursor:-any}" "got:  ${(qqqq)got} cursor $cursor"
+}
+
+t_type() {
+  zpty -w -n abx "$1"
+}
+
+# t_line NAME KEYS WANT [CURSOR]: type KEYS, then ^Xr to report the line.
+t_line() {
+  t_type "$2"$'\x18r'
+  t_expect "$1" "$3" "${4-}"
+}
+
+if ! zpty abx "${(q)commands[zsh]:-zsh} -d -i"; then
+  print -r -- "Bail out! cannot start zsh under zpty"
+  exit 1
+fi
+t_ready
+
+t_line 'command abbreviation expands on space' 'gs ' 'git status ' 11
+t_line 'command abbreviation stays put in argument position' 'echo gs ' 'echo gs ' 8
+t_line 'global abbreviation expands in argument position' 'ls G ' 'ls | grep ' 10
+t_line 'expands after sudo' 'sudo gs ' 'sudo git status ' 16
+t_line 'expands after a pipe' 'ls | gs ' 'ls | git status ' 16
+t_line 'expands after &&' 'make && gs ' 'make && git status ' 19
+t_line 'semicolon triggers expansion' 'gs;' 'git status;' 11
+t_line 'pipe triggers expansion' 'gs|' 'git status|' 11
+t_line 'ampersand triggers expansion' 'gs&' 'git status&' 11
+t_line 'cursor marker places the cursor and drops the space' 'gcm ' 'git commit -m ""' 15
+t_line 'typing continues at the cursor marker' 'gcm fix' 'git commit -m "fix"' 18
+t_line 'ctrl+space inserts a space without expanding' 'gs'$'\0' 'gs ' 3
+t_line 'no expansion inside an open quote' 'echo "a G ' 'echo "a G ' 10
+t_line 'keys may contain dots' '.. ' 'cd .. ' 6
+t_line 'keys may contain glob characters' 'g* ' 'echo glob ' 10
+t_line 'special characters round-trip exactly' 'sp ' "$special_want " $(( ${#special_want} + 1 ))
+
+t_line 'enter at a cursor marker expands without running the line' 'gcm'$'\r' 'git commit -m ""' 15
+
+t_type 'gs'$'\r'
+t_expect 'enter expands, then runs the line' 'git status'
+t_ready
+integer wrapped=0
+[[ -e $T/user-accept ]] && wrapped=1
+t_result "a user's accept-line wrapper still runs" $wrapped
+
+# Coarse file timestamps: make the config edit land in a later second than the cache write.
+zselect -t 110
+cfg add newkey 'new expansion'
+cfg rm gs
+t_type 'true'$'\r'
+t_expect 'a command runs after the config changes' 'true'
+t_ready
+t_line 'abx add takes effect at the next prompt' 'newkey ' 'new expansion ' 14
+t_line 'abx rm takes effect at the next prompt' 'gs ' 'gs ' 3
+
+zpty -d abx
+print -r -- "1..$total"
+exit $(( fails > 0 ))
