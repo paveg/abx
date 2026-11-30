@@ -46,8 +46,9 @@ zsh `-nt` test, which needs no fork. When the config or the `abx` binary is newe
 the hook runs `abx` once to regenerate the cache. Every open shell then reloads the new cache at
 its next prompt. So `abx add` in one terminal takes effect in all of them.
 
-Load abx after any framework that binds Space, such as oh-my-zsh, and before
-zsh-syntax-highlighting.
+Load abx after `bindkey -e` or `bindkey -v`, after your own bindings of Space, `;`, `|` and `&`,
+and after any framework that binds them, such as oh-my-zsh. abx records what these keys run when
+it loads, and a key that does not expand still runs it. Load abx before zsh-syntax-highlighting.
 
 ## Configure
 
@@ -85,8 +86,8 @@ the JSON Schema of the file.
 
 | Key | Effect |
 | --- | --- |
-| Space | Expand the word before the cursor, then insert a space. |
-| `;` `\|` `&` | Expand the word before the cursor, then insert the character. |
+| Space | Expand the word before the cursor, then insert a space. When nothing expands, run what Space ran before abx loaded, such as `magic-space`. |
+| `;` `\|` `&` | Expand the word before the cursor, then insert the character. When nothing expands, run what the key ran before abx loaded. |
 | Enter | Expand the word before the cursor, then run the line. |
 | Ctrl+Space | Insert a space without expanding. |
 
@@ -147,7 +148,8 @@ position and run zsh's lexer on the line. A word that is not a key costs the loo
 else.
 
 The precmd hook costs up to five `stat` calls and one short read of the cache's first line.
-Startup costs one `source` of a script of about 7 KB for 100 abbreviations. No process starts.
+Startup costs one `source` of a script of about 7 KB for 100 abbreviations. In an interactive
+shell, abx also starts one subshell to read what Space, `;`, `|` and `&` are bound to.
 
 Measured on Linux, x86_64, with 100 abbreviations:
 
@@ -166,9 +168,11 @@ startup time to the job summary. Run it yourself with `zsh -f bench/bench.zsh ta
   position. Write `sudo --user=root gs` or `sudo -u root gs`.
 - Command position splits words on blanks. An assignment whose quoted value holds a blank, as in
   `FOO="a b" gs`, ends command position.
-- abx binds Space, `;`, `|`, `&` and Ctrl+Space in the `emacs` and `viins` keymaps. This replaces
-  a Space binding such as `magic-space`; history expansion still happens when the line runs.
-  Enter is handled by wrapping the `accept-line` widget, so other wrappers keep working.
+- abx binds Space, `;`, `|`, `&` and Ctrl+Space in the `emacs` and `viins` keymaps. A key that
+  does not expand runs the widget it had in the `main` keymap when abx loaded. A builtin widget
+  runs without wrappers, so `magic-space` runs as `.magic-space`. A binding made after abx loads
+  replaces abx for that key. Enter is handled by wrapping the `accept-line` widget, so other
+  wrappers keep working.
 - After `\` and a newline, zsh starts a fresh line, so the first word there counts as command
   position.
 - `abx expand` approximates zsh's lexer. It knows quotes and backslashes but not `$(` or

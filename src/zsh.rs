@@ -106,9 +106,14 @@ const WIDGETS: &str = r##"
     return 2
   }
 
+  # An expansion inserts the key as typed. A key that does not expand runs the widget it had
+  # before abx loaded, so magic-space still expands history.
   _abx_widget_expand() {
     _abx_expand
-    (( $? == 2 )) || zle .self-insert
+    case $? in
+      (0) zle .self-insert ;;
+      (1) zle ${_abx_next[$KEYS]:-.self-insert} ;;
+    esac
   }
 
   _abx_widget_space() {
@@ -134,7 +139,17 @@ const WIDGETS: &str = r##"
         typeset -g _abx_accept=.accept-line ;;
     esac
     zle -N accept-line _abx_widget_accept
-    local km k
+    # Record what each trigger key runs in the main keymap. A builtin widget such as magic-space
+    # is recorded by its dot name: plugins that wrap every widget also wrap abx-expand, so they
+    # would otherwise run twice. This subshell is the only process abx starts at startup.
+    typeset -gA _abx_next
+    local line w k km
+    for line in ${(f)"$(for k in ' ' ';' '|' '&'; do bindkey -M main $k; done)"}; do
+      w=${line##* } k=${line[2]}
+      [[ $line == \"?\"\ * && $w != (abx-expand|undefined-key) ]] && (( ${+widgets[$w]} )) || continue
+      (( ${+widgets[.$w]} )) && w=.$w
+      _abx_next[$k]=$w
+    done
     for km in emacs viins; do
       for k in ' ' ';' '|' '&'; do
         bindkey -M $km $k abx-expand

@@ -48,6 +48,11 @@ bindkey -e
 # A user accept-line wrapper defined before abx loads; abx must keep calling it.
 _t_user_accept() { : >| $T/user-accept; zle .accept-line; }
 zle -N accept-line _t_user_accept
+# Bindings made before abx loads. abx must run them when the key does not expand.
+bindkey ' ' magic-space
+_t_amp() { : >| $T/amp; zle .self-insert; }
+zle -N _t_amp
+bindkey '&' _t_amp
 EOF
   $ABX_BIN init zsh --print-loader
   cat <<'EOF'
@@ -184,6 +189,18 @@ t_ready
 integer wrapped=0
 [[ -e $T/user-accept ]] && wrapped=1
 t_result "a user's accept-line wrapper still runs" $wrapped
+t_line 'space that does not expand still runs magic-space' 'echo !! ' 'echo git status ' 16
+
+rm -f -- $T/amp
+t_line 'a key that does not expand runs its previous widget' 'x&' 'x&' 2
+integer amp=0
+[[ -e $T/amp ]] && amp=1
+t_result 'the widget bound to & before abx ran' $amp
+rm -f -- $T/amp
+t_line 'a key that expands inserts itself' 'gs&' 'git status&' 11
+amp=0
+[[ -e $T/amp ]] && amp=1
+t_result 'the widget bound to & before abx did not run after an expansion' $(( ! amp ))
 
 # Coarse file timestamps: make the config edit land in a later second than the cache write.
 zselect -t 110
