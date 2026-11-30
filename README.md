@@ -78,6 +78,10 @@ global = true                    # expand anywhere, not only as a command
   expands only in command position.
 - A key may appear once per scope. A duplicate is an error that names both lines.
 
+`abx add` and `abx rm` edit the file in place and keep your comments and formatting. They write
+through symlinks, so a config managed by a dotfiles repository stays linked. `abx schema` prints
+the JSON Schema of the file.
+
 ### Options
 
 The `[options]` table turns on visual feedback while you type. Every option is off by default.
@@ -102,10 +106,6 @@ Highlighting".
 Highlighting needs zsh 5.9 or later. It runs from a `zle-line-pre-redraw` hook added with
 `add-zle-hook-widget`, so other hooks keep running. abx marks its `region_highlight` entries with
 `memo=abx` and removes only those, so it works next to zsh-syntax-highlighting.
-
-`abx add` and `abx rm` edit the file in place and keep your comments and formatting. They write
-through symlinks, so a config managed by a dotfiles repository stays linked. `abx schema` prints
-the JSON Schema of the file.
 
 ## Expansion rules
 
@@ -188,7 +188,8 @@ Measured on Linux, x86_64, with 100 abbreviations:
 | `abx init zsh --output`, including process spawn | 2.4 ms median of 51 runs. A bare `/bin/true` spawn is 1.1 ms. |
 
 CI runs `bench/bench.zsh` on every push and posts per-call expansion cost, highlight hook cost,
-precmd cost and added startup time to the job summary. Run it yourself with `zsh -f bench/bench.zsh target/release/abx`.
+precmd cost and added startup time to the job summary. Run it yourself with
+`zsh -f bench/bench.zsh target/release/abx`.
 
 ## Limitations
 
