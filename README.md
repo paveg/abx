@@ -90,7 +90,8 @@ the JSON Schema of the file.
 | Enter | Expand the word before the cursor, then run the line. |
 | Ctrl+Space | Insert a space without expanding. |
 
-- The word is the text after the last whitespace before the cursor.
+- The word is the text after the last whitespace or separator (`;`, `|`, `&` or `(`) before the
+  cursor, so `ls;gs` expands `gs`.
 - A word is in command position at the start of the line or after `;`, `|`, `&`, `&&`, `||`,
   `(` or a newline. The precommand words `sudo`, `command`, `builtin`, `exec`, `nocorrect`,
   `noglob` and `env` keep the next word in command position, so `sudo gs` expands.
@@ -156,8 +157,6 @@ startup time to the job summary. Run it yourself with `zsh -f bench/bench.zsh ta
 
 ## Limitations
 
-- The word is split on whitespace only. In `ls;gs` the word is `ls;gs`, so it does not expand.
-  Type a space after `;`, `|` or `&`.
 - Command position does not recognize precommand options (`sudo -u root gs`), variable
   assignments (`FOO=1 gs`), or keywords such as `if`, `then`, `do`, `{` and `!`.
 - abx binds Space, `;`, `|`, `&` and Ctrl+Space in the `emacs` and `viins` keymaps. This replaces

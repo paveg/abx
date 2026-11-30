@@ -68,7 +68,7 @@ const WIDGETS: &str = r##"
   # 2: expanded and the cursor moved to the marker, so the trigger key is dropped.
   _abx_expand() {
     emulate -L zsh
-    local w=${LBUFFER##*[[:space:]]}
+    local w=${LBUFFER##*@WORD_END@}
     [[ -n $w ]] || return 1
     local pre=${LBUFFER[1,${#LBUFFER}-${#w}]} v r
     integer m=0
@@ -173,8 +173,10 @@ pub fn script(abbrs: &AbbrSet, sync: Option<&Sync>) -> String {
     }
     let alternatives =
         |words: &mut dyn Iterator<Item = String>| words.map(|w| quote(&w)).collect::<Vec<_>>().join("|");
+    let separators: String = SEPARATORS.iter().filter(|c| !c.is_whitespace()).collect();
     body.push_str(
         &WIDGETS
+            .replace("@WORD_END@", &format!("[[:space:]{}]", quote(&separators)))
             .replace("@SEPARATORS@", &alternatives(&mut SEPARATORS.iter().map(char::to_string)))
             .replace("@PREFIX_COMMANDS@", &alternatives(&mut PREFIX_COMMANDS.iter().map(|w| w.to_string()))),
     );
@@ -394,6 +396,7 @@ mod tests {
     fn tables_from_line_rs_are_emitted() {
         let s = script(&AbbrSet::default(), None);
         assert!(s.contains("(';'|'|'|'&'|'('|'\n') return 0 ;;"));
+        assert!(s.contains("local w=${LBUFFER##*[[:space:]';|&(']}\n"));
         assert!(s.contains("('sudo'|'command'|'builtin'|'exec'|'nocorrect'|'noglob'|'env') ;;"));
     }
 }

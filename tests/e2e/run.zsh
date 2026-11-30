@@ -154,6 +154,9 @@ t_line 'expands after &&' 'make && gs ' 'make && git status ' 19
 t_line 'semicolon triggers expansion' 'gs;' 'git status;' 11
 t_line 'pipe triggers expansion' 'gs|' 'git status|' 11
 t_line 'ampersand triggers expansion' 'gs&' 'git status&' 11
+t_line 'expands right after a semicolon' 'ls;gs ' 'ls;git status ' 14
+t_line 'expands right after &&' 'a&&gs ' 'a&&git status ' 14
+t_line 'expands right after a pipe' 'a|gs ' 'a|git status ' 13
 t_line 'cursor marker places the cursor and drops the space' 'gcm ' 'git commit -m ""' 15
 t_line 'typing continues at the cursor marker' 'gcm fix' 'git commit -m "fix"' 18
 t_line 'ctrl+space inserts a space without expanding' 'gs'$'\0' 'gs ' 3

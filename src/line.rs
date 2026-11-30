@@ -7,18 +7,22 @@ use serde::Serialize;
 
 use crate::abbr::{AbbrSet, Expansion, Key, Scope};
 
-/// A word typed after one of these characters (and optional blanks) is in command position.
-/// `&&` and `||` end in `&` and `|`, so they need no entry of their own.
+/// These characters end the word before them, and a word typed after one of them (and optional
+/// blanks) is in command position. `&&` and `||` end in `&` and `|`, so they need no entry of
+/// their own.
 pub const SEPARATORS: &[char] = &[';', '|', '&', '(', '\n'];
 
 /// Precommand words that leave the next word in command position.
 pub const PREFIX_COMMANDS: &[&str] = &["sudo", "command", "builtin", "exec", "nocorrect", "noglob", "env"];
 
 /// Split `lbuffer` into the text before the last word and the last word. The word is everything
-/// after the last whitespace character.
+/// after the last whitespace character or separator, so `ls;gs` ends in the word `gs`.
 pub fn split_word(lbuffer: &str) -> (&str, &str) {
-    let start =
-        lbuffer.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
+    let start = lbuffer
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace() || SEPARATORS.contains(c))
+        .map_or(0, |(i, c)| i + c.len_utf8());
     lbuffer.split_at(start)
 }
 
@@ -185,6 +189,12 @@ mod tests {
             ("echo $( gs", "echo $( git status"),
             ("make\ngs", "make\ngit status"),
             ("ls |\tgs", "ls |\tgit status"),
+            ("ls;gs", "ls;git status"),
+            ("a&&gs", "a&&git status"),
+            ("a||gs", "a||git status"),
+            ("a|gs", "a|git status"),
+            ("a&gs", "a&git status"),
+            ("(gs", "(git status"),
         ] {
             assert_eq!(expanded(input).as_deref(), Some(want), "{input:?}");
         }
@@ -202,6 +212,7 @@ mod tests {
         assert_eq!(expanded("ls G").as_deref(), Some("ls | grep"));
         assert_eq!(expanded("G").as_deref(), Some("| grep"));
         assert_eq!(expanded("echo a b G").as_deref(), Some("echo a b | grep"));
+        assert_eq!(expanded("echo a|G").as_deref(), Some("echo a|| grep"));
     }
 
     #[test]
@@ -225,7 +236,8 @@ mod tests {
         assert_eq!(reason(""), Reason::NoWord);
         assert_eq!(reason("gs "), Reason::NoWord);
         assert_eq!(reason("nope"), Reason::NoMatch);
-        assert_eq!(reason("ls;gs"), Reason::NoMatch);
+        assert_eq!(reason("ls;"), Reason::NoWord);
+        assert_eq!(reason("echo a\\;gs"), Reason::Quoted);
     }
 
     #[test]
