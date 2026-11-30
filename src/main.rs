@@ -6,6 +6,7 @@ mod line;
 mod setup;
 mod ui;
 mod zsh;
+mod zshrc;
 
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Read, Write};
@@ -347,7 +348,7 @@ fn run(cmd: Cmd, json: bool, p: Paint) -> Result<ExitCode, Error> {
             import(import::parse(format, &input)?, opts, json, p)
         }
         Cmd::Setup { write } => setup::setup(write, json, p),
-        Cmd::Doctor => return setup::doctor(json, p),
+        Cmd::Doctor => return Ok(setup::doctor(json, p)),
     };
     done.map(|()| ExitCode::SUCCESS)
 }

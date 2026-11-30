@@ -692,6 +692,54 @@ fn writes_go_through_dangling_symlinks_and_never_replace_them() {
 }
 
 #[test]
+fn setup_reads_zshrc_bytes_and_warns_about_an_unreadable_zsh_abbr_file() {
+    let env = Env::new();
+    let zshrc = env.dir.path().join(".zshrc");
+    let old = "# >>> abx >>>\nsource old\n# <<< abx <<<\n";
+    fs::write(&zshrc, [&b"caf\xe9=1\n"[..], old.as_bytes(), b"b\xe9\n"].concat()).unwrap();
+    assert_eq!(env.json(&["setup", "--write"], 0)["zshrc"]["loader"], "updated");
+    let want = [&b"caf\xe9=1\n"[..], block(&env).as_bytes(), b"b\xe9\n"].concat();
+    assert_eq!(fs::read(&zshrc).unwrap(), want, "bytes that are not UTF-8 stay as they were");
+
+    let file = env.dir.path().join(".config/zsh-abbr/user-abbreviations");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"abbr caf\xe9=x\n").unwrap();
+    let r = env.json(&["setup"], 0);
+    assert_eq!(r["zsh_abbr"]["error"]["code"], "io", "{r}");
+    fs::remove_file(env.config()).unwrap();
+    let (out, _) = env.human(&["setup"], 0);
+    assert!(env.config().exists(), "setup still creates the config");
+    assert!(out.lines().any(|l| l.starts_with("! ") && l.contains("cannot be read")), "{out}");
+
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert_eq!(env.json(&["setup"], 0)["zsh_abbr"]["error"]["code"], "io");
+}
+
+#[test]
+fn doctor_reports_every_check_when_a_file_cannot_be_read() {
+    let env = Env::new();
+    env.json(&["setup", "--write"], 0);
+    let zshrc = env.dir.path().join(".zshrc");
+    let mut text = b"caf\xe9=1\n".to_vec();
+    text.extend(fs::read(&zshrc).unwrap());
+    fs::write(&zshrc, &text).unwrap();
+    let r = doctor(&env, None, 1);
+    assert_eq!(statuses(&r)[2], ("zshrc".to_owned(), "pass".to_owned()), "{r}");
+
+    fs::remove_file(&zshrc).unwrap();
+    fs::create_dir(&zshrc).unwrap();
+    let cache = env.dir.path().join(".cache/abx/init.zsh");
+    fs::create_dir_all(&cache).unwrap();
+    let r = doctor(&env, None, 1);
+    assert_eq!(statuses(&r)[1..3], pairs(&[("cache", "fail"), ("zshrc", "fail")]), "{r}");
+    assert!(r["checks"][1]["message"].as_str().unwrap().contains("cannot read"), "{r}");
+    assert!(r["checks"][2]["message"].as_str().unwrap().contains("cannot read"), "{r}");
+    let (out, err) = env.human(&["doctor"], 1);
+    assert!(err.is_empty() && out.contains("✗ cannot read"), "{out}{err}");
+}
+
+#[test]
 fn setup_counts_what_a_zsh_abbr_import_would_do() {
     let env = Env::new();
     env.json(&["add", "gs", "git status"], 0);

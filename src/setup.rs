@@ -4,7 +4,6 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -16,9 +15,7 @@ use crate::error::Error;
 use crate::import;
 use crate::ui::{self, BOLD, Paint, Status};
 use crate::zsh;
-
-const BEGIN: &str = "# >>> abx >>>";
-const END: &str = "# <<< abx <<<";
+use crate::zshrc::{self, block};
 
 /// The config `abx setup` creates: every example commented out, so it starts empty.
 const EXAMPLE_CONFIG: &str = r#"# abx config: one [[abbr]] table per abbreviation.
@@ -46,12 +43,6 @@ const EXAMPLE_CONFIG: &str = r#"# abx config: one [[abbr]] table per abbreviatio
 # highlight_pending = true
 "#;
 
-/// The loader as `abx setup --write` puts it in `.zshrc`, between markers that let a later run
-/// find and update it.
-fn block() -> String {
-    format!("{BEGIN}\n{}{END}\n", zsh::LOADER)
-}
-
 /// `${ZDOTDIR:-$HOME}/.zshrc`.
 fn zshrc_path() -> Option<PathBuf> {
     let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
@@ -71,41 +62,13 @@ fn io_err(path: &Path) -> impl FnOnce(io::Error) -> Error + '_ {
     move |source| Error::Io { path: path.to_owned(), source }
 }
 
-/// The file's text, or `None` when it does not exist.
-fn read_optional(path: &Path) -> Result<Option<String>, Error> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
+/// The file's bytes, or `None` when it does not exist.
+fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(io_err(path)(e)),
+        Err(e) => Err(e),
     }
-}
-
-/// Where `.zshrc` loads abx: a marker block from `abx setup`, or else the first uncommented line
-/// that runs `abx init zsh`, such as the loader pasted from `abx init zsh --print-loader`.
-struct Loader {
-    managed: bool,
-    span: Range<usize>,
-}
-
-fn find_loader(zshrc: &str) -> Option<Loader> {
-    let lines = || {
-        zshrc.split_inclusive('\n').scan(0, |end, line| {
-            let start = *end;
-            *end += line.len();
-            Some((start..*end, line.trim()))
-        })
-    };
-    let mut begin = None;
-    for (span, line) in lines() {
-        if line == BEGIN {
-            begin = Some(span.start);
-        } else if let (END, Some(start)) = (line, begin) {
-            return Some(Loader { managed: true, span: start..span.end });
-        }
-    }
-    lines()
-        .find(|(_, line)| !line.starts_with('#') && line.contains("abx init zsh"))
-        .map(|(span, _)| Loader { managed: false, span })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -128,20 +91,26 @@ enum ZshAbbr {
     Unreadable { path: PathBuf, error: serde_json::Value },
 }
 
-fn plan_zsh_abbr(config: &Config) -> Result<Option<ZshAbbr>, Error> {
-    let Some(path) = zsh_abbr_path() else { return Ok(None) };
-    let Some(text) = read_optional(&path)? else { return Ok(None) };
-    let items = match import::parse(import::Format::ZshAbbr, &text) {
+/// What importing the zsh-abbr user file would do, or `None` when there is no file. A file that
+/// cannot be read or parsed is reported, not an error: the import is only an offer.
+fn plan_zsh_abbr(config: &Config) -> Option<ZshAbbr> {
+    let path = zsh_abbr_path()?;
+    let parsed = match fs::read_to_string(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(source) => Err(Error::Io { path: path.clone(), source }),
+        Ok(text) => import::parse(import::Format::ZshAbbr, &text),
+    };
+    let items = match parsed {
         Ok(items) => import::last_wins(items),
-        Err(e) => return Ok(Some(ZshAbbr::Unreadable { path, error: crate::error_json(&e) })),
+        Err(e) => return Some(ZshAbbr::Unreadable { path, error: crate::error_json(&e) }),
     };
     let existing = |it: &import::Imported| config.abbrs.get(it.scope, &it.key);
-    Ok(Some(ZshAbbr::Plan {
+    Some(ZshAbbr::Plan {
         abbreviations: items.len(),
         new: items.iter().filter(|it| existing(it).is_none()).count(),
         conflicts: items.iter().filter(|it| existing(it).is_some_and(|e| *e != it.expansion)).count(),
         path,
-    }))
+    })
 }
 
 /// Create the config if it is missing, add the loader to `.zshrc` with `write`, and offer to
@@ -150,8 +119,8 @@ fn plan_zsh_abbr(config: &Config) -> Result<Option<ZshAbbr>, Error> {
 pub fn setup(write: bool, json: bool, p: Paint) -> Result<(), Error> {
     let config = Config::load(config::default_path()?)?;
     let zshrc = zshrc_path().ok_or(Error::NoZshrcPath)?;
-    let zshrc_text = read_optional(&zshrc)?;
-    let zsh_abbr = plan_zsh_abbr(&config)?;
+    let zshrc_text = read_optional(&zshrc).map_err(io_err(&zshrc))?;
+    let zsh_abbr = plan_zsh_abbr(&config);
 
     let created = !config.path.try_exists().map_err(io_err(&config.path))?;
     if created {
@@ -160,21 +129,25 @@ pub fn setup(write: bool, json: bool, p: Paint) -> Result<(), Error> {
     let block = block();
     let text = zshrc_text.unwrap_or_default();
     // The edit is the text that replaces .zshrc from a byte offset to its end.
-    let (state, edit) = match find_loader(&text) {
-        Some(l) if !write || !l.managed || text[l.span.clone()] == block => (LoaderState::Present, None),
+    let (state, edit) = match zshrc::find_loader(&text) {
+        Some(l) if !write || !l.managed || text[l.span.clone()] == *block.as_bytes() => {
+            (LoaderState::Present, None)
+        }
         None if !write => (LoaderState::Missing, None),
-        Some(l) => (LoaderState::Updated, Some((l.span.start, format!("{block}{}", &text[l.span.end..])))),
+        Some(l) => {
+            (LoaderState::Updated, Some((l.span.start, [block.as_bytes(), &text[l.span.end..]].concat())))
+        }
         None => {
-            let sep = match text.as_str() {
-                "" => "",
-                t if t.ends_with('\n') => "\n",
-                _ => "\n\n",
+            let sep: &[u8] = match text.as_slice() {
+                [] => b"",
+                [.., b'\n'] => b"\n",
+                _ => b"\n\n",
             };
-            (LoaderState::Added, Some((text.len(), format!("{sep}{block}"))))
+            (LoaderState::Added, Some((text.len(), [sep, block.as_bytes()].concat())))
         }
     };
     if let Some((at, tail)) = edit {
-        edit_in_place(&zshrc, at, tail.as_bytes()).map_err(io_err(&zshrc))?;
+        edit_in_place(&zshrc, at, &tail).map_err(io_err(&zshrc))?;
     }
 
     if json {
@@ -217,12 +190,13 @@ pub fn setup(write: bool, json: bool, p: Paint) -> Result<(), Error> {
             let _ = writeln!(out, "  import them with {}{force}", p.paint(BOLD, cmd));
         }
         Some(ZshAbbr::Unreadable { path, error }) => {
-            let text = format!(
-                "found {}, but line {} cannot be imported: {}",
-                path.display(),
-                error["line"],
-                error["message"].as_str().unwrap_or_default()
-            );
+            let message = error["message"].as_str().unwrap_or_default();
+            let text = match error["line"].as_u64() {
+                Some(line) => {
+                    format!("found {}, but line {line} cannot be imported: {message}", path.display())
+                }
+                None => format!("found {}, but it cannot be read: {message}", path.display()),
+            };
             out += &Status::Warn.line(p, &text, None);
         }
         _ => {}
@@ -261,18 +235,9 @@ impl Check {
     }
 }
 
-/// Whether a `.zshrc` line can change what Space, `;`, `|` or `&` run: a `bindkey` of one of
-/// them, or loading oh-my-zsh, whose key bindings set Space to magic-space.
-fn rebinds_trigger(line: &str) -> bool {
-    const KEYS: &[&str] = &["' '", "\" \"", "';'", "\";\"", "'|'", "\"|\"", "'&'", "\"&\""];
-    let line = line.trim_start();
-    !line.starts_with('#')
-        && ((line.starts_with("bindkey") && KEYS.iter().any(|k| line.contains(k)))
-            || line.contains("oh-my-zsh.sh"))
-}
-
-/// Run every check and print one line each. Exit status 1 when any check fails.
-pub fn doctor(json: bool, p: Paint) -> Result<ExitCode, Error> {
+/// Run every check and print one line each. Exit status 1 when any check fails. A file that
+/// cannot be read fails its check; the other checks still run.
+pub fn doctor(json: bool, p: Paint) -> ExitCode {
     let mut checks = Vec::new();
 
     let config = match config::default_path().and_then(Config::load) {
@@ -319,18 +284,20 @@ pub fn doctor(json: bool, p: Paint) -> Result<ExitCode, Error> {
             let want = zsh::script(&c.abbrs, &c.options, Some(&sync));
             let want = zsh::generation(&want).unwrap_or_default().to_owned();
             let rebuild = format!("abx init zsh --output {}", zsh::word(&cache.to_string_lossy()));
-            let have = read_optional(&cache)?;
-            let have = have.as_deref().map(|s| zsh::generation(s).unwrap_or_default().to_owned());
+            let have = read_optional(&cache).map(|bytes| {
+                bytes.map(|b| zsh::generation(&String::from_utf8_lossy(&b)).unwrap_or_default().to_owned())
+            });
             let (status, message, hint) = match &have {
-                None => (
+                Err(e) => (Status::Fail, format!("cannot read {}: {e}", cache.display()), None),
+                Ok(None) => (
                     Status::Fail,
                     format!("no cache at {}", cache.display()),
                     Some(format!("start a new zsh that loads abx, or run `{rebuild}`")),
                 ),
-                Some(have) if *have == want => {
+                Ok(Some(have)) if *have == want => {
                     (Status::Pass, format!("{} matches the config", cache.display()), None)
                 }
-                Some(_) => (
+                Ok(Some(_)) => (
                     Status::Fail,
                     format!("{} is out of date", cache.display()),
                     Some(format!(
@@ -339,19 +306,23 @@ pub fn doctor(json: bool, p: Paint) -> Result<ExitCode, Error> {
                 ),
             };
             checks.push(Check::new("cache", status, message, hint));
-            have
+            have.ok().flatten()
         }
     };
 
     let zshrc = zshrc_path();
-    let zshrc_text = match &zshrc {
-        None => None,
-        Some(path) => read_optional(path)?,
+    let (zshrc_text, zshrc_error) = match zshrc.as_deref().map(read_optional) {
+        Some(Ok(text)) => (text, None),
+        Some(Err(e)) => (None, Some(e)),
+        None => (None, None),
     };
-    let loader = zshrc_text.as_deref().and_then(find_loader);
+    let loader = zshrc_text.as_deref().and_then(zshrc::find_loader);
     let setup_hint = Some("run `abx setup --write` to add the loader".to_owned());
     checks.push(match (&zshrc, &loader) {
         (None, _) => Check::new("zshrc", Status::Fail, Error::NoZshrcPath.message(), None),
+        (Some(path), None) if let Some(e) = &zshrc_error => {
+            Check::new("zshrc", Status::Fail, format!("cannot read {}: {e}", path.display()), None)
+        }
         (Some(path), Some(_)) => {
             Check::new("zshrc", Status::Pass, format!("{} loads abx", path.display()), None)
         }
@@ -394,11 +365,9 @@ pub fn doctor(json: bool, p: Paint) -> Result<ExitCode, Error> {
     }
 
     if let (Some(path), Some(text), Some(loader)) = (&zshrc, &zshrc_text, &loader) {
-        let first = text[..loader.span.end].matches('\n').count() + 1;
-        let lines: Vec<usize> = text[loader.span.end..]
-            .lines()
-            .zip(first..)
-            .filter_map(|(line, n)| rebinds_trigger(line).then_some(n))
+        let lines: Vec<usize> = zshrc::lines(text)
+            .filter(|line| line.span.start >= loader.span.end && zshrc::rebinds_trigger(&line.text))
+            .map(|line| line.number)
             .collect();
         checks.push(match lines.last() {
             None => Check::new(
@@ -427,36 +396,13 @@ pub fn doctor(json: bool, p: Paint) -> Result<ExitCode, Error> {
     crate::emit(json, &json!({"ok": ok, "checks": checks}), || {
         checks.iter().map(|c| c.status.line(p, &c.message, c.hint.as_deref())).collect()
     });
-    Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::abbr::{Key, Scope};
-
-    #[test]
-    fn finds_the_marker_block_before_an_unmanaged_loader() {
-        let text = format!("abx init zsh --output x\n{}", block());
-        let l = find_loader(&text).unwrap();
-        assert!(l.managed);
-        assert_eq!(&text[l.span], block());
-        let text = "# abx init zsh\neval \"$(abx init zsh)\"\nfoo\n";
-        let l = find_loader(text).unwrap();
-        assert!(!l.managed);
-        assert_eq!(&text[l.span], "eval \"$(abx init zsh)\"\n");
-        assert!(find_loader("# abx init zsh\n").is_none());
-    }
-
-    #[test]
-    fn spots_lines_that_rebind_trigger_keys() {
-        for line in ["bindkey ' ' magic-space", "  bindkey -M emacs \"|\" x", "source $ZSH/oh-my-zsh.sh"] {
-            assert!(rebinds_trigger(line), "{line}");
-        }
-        for line in ["bindkey '^ ' x", "# bindkey ' ' x", "bindkey -e", "echo ' '"] {
-            assert!(!rebinds_trigger(line), "{line}");
-        }
-    }
 
     #[test]
     fn example_config_parses_to_nothing() {

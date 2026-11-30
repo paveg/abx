@@ -55,6 +55,7 @@ zsh -f bench/bench.zsh target/release/abx
 | `src/zsh.rs` | Quoting, the generated script, the loader, the cache path. |
 | `src/import.rs` | zsh-abbr and `alias` importers. |
 | `src/setup.rs` | `abx setup` and `abx doctor`. |
+| `src/zshrc.rs` | Reading `.zshrc`: the loader block, where abx loads, and lines that rebind its keys. |
 | `src/ui.rs` | Color, status marks, the error renderer, and the guide that bare `abx` prints. |
 | `src/main.rs` | CLI, JSON output, and human output for `ls` and edits. |
 | `tests/cli.rs` | Tests that run the binary. |
@@ -172,8 +173,8 @@ cache as fresh, so the precmd hook reports the error once and keeps the last goo
 - `zsh_abbr` is `null` when `${ABBR_USER_ABBREVIATIONS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/zsh-abbr/user-abbreviations}`
   does not exist. Otherwise it counts what `abx import zsh-abbr` would do, without writing:
   `abbreviations` after a later line replaces an earlier one, `new` keys, and `conflicts` with a
-  different expansion in abx. When the file cannot be parsed, it holds `path` and `error`, an
-  error object.
+  different expansion in abx. When the file cannot be read or parsed, it holds `path` and
+  `error`, an error object, and setup still succeeds.
 
 ### `doctor`
 
@@ -181,7 +182,8 @@ cache as fresh, so the precmd hook reports the error once and keeps the last goo
 {"ok": false, "checks": [{"name": "config", "status": "pass", "message": "..."}, {"name": "shell", "status": "fail", "message": "abx is not loaded in this shell", "hint": "open a new zsh with `exec zsh`"}]}
 ```
 
-`ok` is false when any check has `status: "fail"`, and then the exit code is 1. `status` is
+`ok` is false when any check has `status: "fail"`, and then the exit code is 1. A file that
+cannot be read fails its own check, and doctor still prints every check. `status` is
 `pass`, `warn`, `fail` or `skip`. `hint` appears when there is a next step. Checks come in this
 order. `commands` and `scopes` appear once as `pass` or once per warning, and not at all when the
 config does not parse. `bindings` appears only when `.zshrc` loads abx.
@@ -189,8 +191,8 @@ config does not parse. `bindings` appears only when `.zshrc` loads abx.
 | `name` | Fails or warns when |
 | --- | --- |
 | `config` | Fail: the config does not parse. Warn: the file does not exist. |
-| `cache` | Fail: `${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh` is missing, or its generation differs from the script this config and this `abx` binary would write. Skip: the config does not parse. |
-| `zshrc` | Fail: `${ZDOTDIR:-$HOME}/.zshrc` does not load abx. |
+| `cache` | Fail: `${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh` is missing or unreadable, or its generation differs from the script this config and this `abx` binary would write. Skip: the config does not parse. |
+| `zshrc` | Fail: `${ZDOTDIR:-$HOME}/.zshrc` cannot be read or does not load abx. |
 | `shell` | Fail: `_abx_gen` is not in the environment. Warn: it differs from the cache's generation. |
 | `commands` | Warn, once per key: a command abbreviation hides a program on `PATH`. |
 | `scopes` | Warn, once per key: the key is in both scopes. |
