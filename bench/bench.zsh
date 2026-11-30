@@ -150,6 +150,7 @@ for (( r = 1; r <= ROUNDS; r++ )); do
     if [[ $c == expand ]]; then
       time_loop $hl_input[$c] _abx_expand key
       [[ $LBUFFER == $want[hit-command] ]] || { print -u2 -r -- "bench: $c did not expand"; exit 1; }
+      _abx_redraw  # the redraw after the key applies the expansion's highlight; not timed
     else
       time_loop $hl_input[$c] _abx_redraw
     fi
