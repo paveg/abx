@@ -340,7 +340,7 @@ fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), E
         std::env::current_exe().and_then(std::fs::canonicalize).unwrap_or_else(|_| PathBuf::from("abx"));
     let sync = zsh::Sync { config: &config_path, cache: &output, bin: &bin };
     let script = zsh::script(&config.abbrs, Some(&sync));
-    config::write_atomic(&output, script.as_bytes())
+    config::write_atomic(&output, script.as_bytes(), false)
         .map_err(|source| Error::Io { path: output.clone(), source })?;
     if json {
         let generation = script.lines().next().and_then(|l| l.strip_prefix("# abx ")).unwrap_or_default();

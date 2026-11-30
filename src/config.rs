@@ -176,7 +176,7 @@ impl Config {
     /// Write the edited document. Does nothing when no edit changed anything.
     pub fn save(&self) -> Result<(), Error> {
         let Some(doc) = &self.doc else { return Ok(()) };
-        write_atomic(&self.path, doc.to_string().as_bytes())
+        write_atomic(&self.path, doc.to_string().as_bytes(), true)
             .map_err(|source| Error::Io { path: self.path.clone(), source })
     }
 
@@ -209,8 +209,8 @@ fn position(tables: &ArrayOfTables, scope: Scope, key: &Key) -> Option<usize> {
 
 /// Replace `path` with `contents` in one rename, so readers never see a partial file. Writes
 /// through a symlink to its target, so dotfile managers keep their links, and keeps the target's
-/// permissions.
-pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+/// permissions. `durable` adds an fsync before the rename; files abx can regenerate skip it.
+pub fn write_atomic(path: &Path, contents: &[u8], durable: bool) -> io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let name = target.file_name().ok_or_else(|| io::Error::other("path has no file name"))?;
     let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -222,7 +222,9 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
         if let Ok(meta) = fs::metadata(&target) {
             file.set_permissions(meta.permissions())?;
         }
-        file.sync_all()?;
+        if durable {
+            file.sync_all()?;
+        }
         fs::rename(&tmp, &target)
     };
     write().inspect_err(|_| {
@@ -383,7 +385,7 @@ global = true
         let link = dir.path().join("link.toml");
         fs::write(&real, "old").unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        write_atomic(&link, b"new").unwrap();
+        write_atomic(&link, b"new", true).unwrap();
         assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(fs::read_to_string(&real).unwrap(), "new");
     }
