@@ -44,28 +44,7 @@ nix run github:paveg/abx -- --version
 nix profile add github:paveg/abx
 ```
 
-The flake also exports `overlays.default`, which adds `pkgs.abx`, and a home-manager module:
-
-```nix
-# flake.nix: inputs.abx.url = "github:paveg/abx";
-# home-manager: imports = [ inputs.abx.homeModules.default ];
-programs.zsh.enable = true;
-programs.abx = {
-  enable = true;
-  settings.abbr = [
-    { key = "gs"; expand = "git status"; }
-  ];
-};
-```
-
-The module loads abx in `.zshrc` after the default `initContent` and before
-zsh-syntax-highlighting, so skip `abx setup --write`. `settings` becomes a read-only
-`abx/config.toml` under `xdg.configHome`, checked at build time, and `abx add` cannot edit it.
-The module exports `ABX_CONFIG` with that path in `.zshrc`, so abx reads it whatever
-`XDG_CONFIG_HOME` holds. Leave `settings` out to keep a config that `abx add` edits. After
-`home-manager switch` changes abx or `settings`, the next new shell rebuilds the cache, and open
-shells load that cache at their next prompt.
-`homeManagerModules.default` is the same module.
+The flake also exports `overlays.default`, which adds `pkgs.abx`.
 
 ### Cargo
 

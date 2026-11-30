@@ -66,7 +66,7 @@ cargo test                        # zsh end-to-end tests skip when zsh is missin
 ABX_REQUIRE_ZSH=1 cargo test      # make a missing zsh a failure, as CI does
 cargo build --release
 zsh -f bench/bench.zsh target/release/abx
-nix flake check                   # the package with its tests, and the home-manager module
+nix flake check                   # build the package and run its tests
 nix flake check --all-systems --no-build   # every system's outputs evaluate without a build
 goreleaser release --snapshot --clean   # needs zig and cargo-zigbuild; writes dist/
 ```
@@ -86,7 +86,7 @@ goreleaser release --snapshot --clean   # needs zig and cargo-zigbuild; writes d
 | `tests/cli.rs` | Tests that run the binary. |
 | `tests/e2e/run.zsh` | zpty tests that type into a real interactive zsh, and `abx.plugin.zsh` tests. |
 | `abx.plugin.zsh` | The entry file for zsh plugin managers. |
-| `flake.nix`, `nix/` | The Nix package, overlay, app and home-manager module, and their checks. |
+| `flake.nix`, `nix/` | The Nix package, overlay and app, and the check that builds the package. |
 | `.goreleaser.yaml` | Release builds, archives, changelog and the Homebrew cask. |
 | `.github/actions/release-tools` | The pinned zig, cargo-zigbuild and GoReleaser versions. |
 
