@@ -5,13 +5,15 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: write      # create the release and attach files to it
+  id-token: write      # sign the build provenance (Sigstore, keyless)
+  attestations: write  # store the provenance on GitHub
 
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0  # the changelog reads the commits since the previous tag
       # abx --version prints the version in Cargo.toml, so a tag that differs would mislabel it.
@@ -28,4 +30,16 @@ jobs:
       - run: goreleaser release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+      # Anyone can check an archive or the cask with `gh attestation verify <file> -R paveg/abx`.
+      # paveg/homebrew-tap does so before it takes the cask.
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/homebrew/Casks/abx.rb
+      # The tap repository pulls this file; abx holds no token that can write to the tap.
+      - name: Attach the Homebrew cask to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" dist/homebrew/Casks/abx.rb

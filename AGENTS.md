@@ -85,12 +85,18 @@ goreleaser release --snapshot --clean   # needs zig and cargo-zigbuild; writes d
 `.github/workflows/release.yml` stops when the tag is not `v` followed by the `Cargo.toml`
 version, because `abx --version` prints that version. Otherwise GoReleaser builds static Linux
 binaries and macOS binaries for x86_64 and arm64, then publishes the archives, a checksums file
-and a changelog grouped by commit type. It also pushes `Casks/abx.rb` to `paveg/homebrew-tap`.
-A tag with a prerelease suffix, such as `v0.2.0-rc.1`, does not update the tap.
+and a changelog grouped by commit type. It signs build provenance for the archives and
+`Casks/abx.rb` (keyless, through the workflow's OIDC token) and attaches the cask to the release.
+A tag with a prerelease suffix, such as `v0.2.0-rc.1`, makes a prerelease.
 
-The workflow needs the repository secret `HOMEBREW_TAP_GITHUB_TOKEN`: a fine-grained token for
-`paveg/homebrew-tap` only, with Contents read and write. Every PR runs `goreleaser check`, a
-snapshot build, the snapshot's arm64 binary on macOS, and `nix flake check`.
+The workflow uses no secret beyond its own `GITHUB_TOKEN`, and nothing here can write to
+`paveg/homebrew-tap`. The tap pulls instead: its hourly `sync.yml` takes `abx.rb` from the latest
+non-prerelease release, checks it with `gh attestation verify` against this repository's
+`release.yml` and the release tag, and commits it. Run that workflow by hand to publish sooner.
+
+Every action is pinned to a commit SHA with its version in a comment; Dependabot updates both.
+Every PR runs `goreleaser check`, a snapshot build, the snapshot's arm64 binary on macOS, and
+`nix flake check`.
 
 ## Config schema
 

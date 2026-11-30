@@ -77,6 +77,9 @@ and arm64) and macOS (x86_64 and arm64), and a checksums file. An archive holds 
 `abx.plugin.zsh`, `README.md` and `LICENSE`. Put `abx` in a directory on your `PATH`, or unpack
 the archive anywhere and source its `abx.plugin.zsh`, which finds the `abx` next to it.
 
+Each archive carries build provenance from the release workflow. Check one with
+`gh attestation verify abx_X.Y.Z_linux_amd64.tar.gz -R paveg/abx`.
+
 ### Plugin managers
 
 A plugin manager can load abx through `abx.plugin.zsh` instead of the `.zshrc` loader. The plugin

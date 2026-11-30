@@ -54,11 +54,11 @@ homebrew_casks:
   - repository:
       owner: paveg
       name: homebrew-tap
-      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     homepage: https://github.com/paveg/abx
     description: Fish-style abbreviation expansion for zsh
-    # A prerelease tag such as v0.2.0-rc.1 does not update the tap.
-    skip_upload: auto
+    # abx holds no token for the tap. GoReleaser only writes dist/homebrew/Casks/abx.rb; the release
+    # workflow attaches it to the release, and paveg/homebrew-tap pulls it with its own GITHUB_TOKEN.
+    skip_upload: true
     # The binary is not signed or notarized, so Gatekeeper would refuse to run it.
     hooks:
       post:
@@ -68,3 +68,7 @@ homebrew_casks:
           end
     caveats: |
       Run `abx setup --write` to create the config and load abx from your .zshrc.
+
+release:
+  # A tag such as v0.2.0-rc.1 makes a prerelease, which the tap's "latest release" lookup skips.
+  prerelease: auto
