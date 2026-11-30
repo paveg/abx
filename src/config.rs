@@ -66,8 +66,8 @@ pub fn parse(path: &Path, src: &str) -> Result<AbbrSet, Error> {
     let mut first_line = HashMap::new();
     for a in raw.abbr {
         let line = line_of(a.key.span().start);
-        let key = Key::parse(a.key.get_ref())
-            .map_err(|e| invalid(line, format!("{e}: {:?}", a.key.get_ref())))?;
+        let key =
+            Key::parse(a.key.get_ref()).map_err(|e| invalid(line, format!("{e}: {:?}", a.key.get_ref())))?;
         let expansion = Expansion::parse(a.expand.get_ref())
             .map_err(|e| invalid(line_of(a.expand.span().start), format!("{key}: {e}")))?;
         let scope = Scope::from_global(a.global);
@@ -113,7 +113,13 @@ impl Config {
 
     /// Make `key` expand to `expansion` in `scope`. A different existing expansion is a conflict
     /// unless `force` is set.
-    pub fn put(&mut self, scope: Scope, key: Key, expansion: Expansion, force: bool) -> Result<Change, Error> {
+    pub fn put(
+        &mut self,
+        scope: Scope,
+        key: Key,
+        expansion: Expansion,
+        force: bool,
+    ) -> Result<Change, Error> {
         let change = match self.abbrs.get(scope, &key) {
             Some(existing) if *existing == expansion => return Ok(Change::Unchanged),
             Some(existing) if !force => {
@@ -278,7 +284,8 @@ global = true
 
     #[test]
     fn same_key_in_both_scopes_is_allowed() {
-        let src = "[[abbr]]\nkey = \"x\"\nexpand = \"a\"\n[[abbr]]\nkey = \"x\"\nexpand = \"b\"\nglobal = true\n";
+        let src =
+            "[[abbr]]\nkey = \"x\"\nexpand = \"a\"\n[[abbr]]\nkey = \"x\"\nexpand = \"b\"\nglobal = true\n";
         assert_eq!(parse_str(src).unwrap().len(), 2);
     }
 
@@ -341,7 +348,8 @@ global = true
 
     #[test]
     fn remove_deletes_only_the_matching_scope() {
-        let src = "[[abbr]]\nkey = \"x\"\nexpand = \"a\"\n\n[[abbr]]\nkey = \"x\"\nexpand = \"b\"\nglobal = true\n";
+        let src =
+            "[[abbr]]\nkey = \"x\"\nexpand = \"a\"\n\n[[abbr]]\nkey = \"x\"\nexpand = \"b\"\nglobal = true\n";
         let mut c = config(src);
         assert_eq!(c.remove(Scope::Global, &key("x")).unwrap(), Change::Removed);
         assert_eq!(c.remove(Scope::Global, &key("x")).unwrap(), Change::Absent);

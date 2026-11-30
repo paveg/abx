@@ -259,7 +259,10 @@ abbr k=kubectl
         let input = "abbr \"two\"=\"line1\nline2\"\nabbr x=y\n";
         assert_eq!(
             import(Format::ZshAbbr, input),
-            [(1, Scope::Command, "two".into(), "line1\nline2".into()), (3, Scope::Command, "x".into(), "y".into())]
+            [
+                (1, Scope::Command, "two".into(), "line1\nline2".into()),
+                (3, Scope::Command, "x".into(), "y".into())
+            ]
         );
     }
 

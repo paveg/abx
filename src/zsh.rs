@@ -168,7 +168,8 @@ pub fn script(abbrs: &AbbrSet, sync: Option<&Sync>) -> String {
         body.push_str(&right);
         body.push_str("  )\n");
     }
-    let alternatives = |words: &mut dyn Iterator<Item = String>| words.map(|w| quote(&w)).collect::<Vec<_>>().join("|");
+    let alternatives =
+        |words: &mut dyn Iterator<Item = String>| words.map(|w| quote(&w)).collect::<Vec<_>>().join("|");
     body.push_str(
         &WIDGETS
             .replace("@SEPARATORS@", &alternatives(&mut SEPARATORS.iter().map(char::to_string)))
@@ -254,8 +255,25 @@ mod tests {
         };
         assert!(probe.success());
         let samples = [
-            "", "'", "''", "a'b", "it's", "$HOME", "`id`", "$(id)", "\"q\"", "\\", "\\'", "%%", "!!",
-            "a\nb", "\t", "*?[x]", "日本語", "'\\''", "end'",
+            "",
+            "'",
+            "''",
+            "a'b",
+            "it's",
+            "$HOME",
+            "`id`",
+            "$(id)",
+            "\"q\"",
+            "\\",
+            "\\'",
+            "%%",
+            "!!",
+            "a\nb",
+            "\t",
+            "*?[x]",
+            "日本語",
+            "'\\''",
+            "end'",
         ];
         let script: String = samples.iter().map(|s| format!("printf '%s\\0' {}\n", quote(s))).collect();
         let out = Command::new("sh").arg("-c").arg(&script).output().unwrap();
@@ -358,7 +376,11 @@ mod tests {
 
     #[test]
     fn sync_hook_only_with_a_cache() {
-        let sync = Sync { config: Path::new("/c/it's.toml"), cache: Path::new("/x/init.zsh"), bin: Path::new("/b/abx") };
+        let sync = Sync {
+            config: Path::new("/c/it's.toml"),
+            cache: Path::new("/x/init.zsh"),
+            bin: Path::new("/b/abx"),
+        };
         assert!(!script(&sample(), None).contains("_abx_sync"));
         let s = script(&sample(), Some(&sync));
         assert!(s.contains("precmd_functions+=(_abx_sync)"));

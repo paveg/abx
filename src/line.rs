@@ -12,17 +12,13 @@ use crate::abbr::{AbbrSet, Expansion, Key, Scope};
 pub const SEPARATORS: &[char] = &[';', '|', '&', '(', '\n'];
 
 /// Precommand words that leave the next word in command position.
-pub const PREFIX_COMMANDS: &[&str] =
-    &["sudo", "command", "builtin", "exec", "nocorrect", "noglob", "env"];
+pub const PREFIX_COMMANDS: &[&str] = &["sudo", "command", "builtin", "exec", "nocorrect", "noglob", "env"];
 
 /// Split `lbuffer` into the text before the last word and the last word. The word is everything
 /// after the last whitespace character.
 pub fn split_word(lbuffer: &str) -> (&str, &str) {
-    let start = lbuffer
-        .char_indices()
-        .rev()
-        .find(|(_, c)| c.is_whitespace())
-        .map_or(0, |(i, c)| i + c.len_utf8());
+    let start =
+        lbuffer.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
     lbuffer.split_at(start)
 }
 
@@ -117,9 +113,8 @@ pub fn expand<'a>(abbrs: &'a AbbrSet, lbuffer: &str) -> Outcome<'a> {
         return Outcome::Skipped(Reason::NoWord);
     }
     let lookup = |scope| abbrs.scope(scope).get_key_value(word).map(|(k, e)| (scope, k, e));
-    let found: Option<(Scope, &Key, &Expansion)> = lookup(Scope::Command)
-        .filter(|_| at_command_position(before))
-        .or_else(|| lookup(Scope::Global));
+    let found: Option<(Scope, &Key, &Expansion)> =
+        lookup(Scope::Command).filter(|_| at_command_position(before)).or_else(|| lookup(Scope::Global));
     let Some((scope, key, expansion)) = found else {
         let reason = match lookup(Scope::Command) {
             Some(_) => Reason::NotCommandPosition,
@@ -217,13 +212,7 @@ mod tests {
 
     #[test]
     fn no_expansion_inside_quotes_or_escapes() {
-        for input in [
-            "echo \"foo G",
-            "echo 'foo G",
-            "echo `foo G",
-            "echo $'it\\'s G",
-            "echo foo\\ G",
-        ] {
+        for input in ["echo \"foo G", "echo 'foo G", "echo `foo G", "echo $'it\\'s G", "echo foo\\ G"] {
             assert_eq!(reason(input), Reason::Quoted, "{input:?}");
         }
         for input in ["echo \"a\" G", "echo 'it'\\''s' G", "echo \\\\ G", "echo \"a\\\"b\" G"] {
