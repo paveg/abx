@@ -65,9 +65,8 @@ fn io_err(path: &Path) -> impl FnOnce(io::Error) -> Error + '_ {
 /// The file's bytes, or `None` when it does not exist.
 fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+        bytes => bytes.map(Some),
     }
 }
 
@@ -128,8 +127,8 @@ pub fn setup(write: bool, json: bool, p: Paint) -> Result<(), Error> {
     }
     let block = block();
     let text = zshrc_text.unwrap_or_default();
-    // The edit is the text that replaces .zshrc from a byte offset to its end.
     let loader = zshrc::find_loader(&text);
+    // The edit is the text that replaces .zshrc from a byte offset to its end.
     let (state, edit) = match &loader {
         Some(l) if l.live && (!write || !l.managed || text[l.span.clone()] == *block.as_bytes()) => {
             (LoaderState::Present, None)
