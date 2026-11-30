@@ -81,8 +81,8 @@ const WIDGETS: &str = r##"
 
   # Expand the word left of the cursor. Status 0: expanded. 1: left alone.
   # 2: expanded and the cursor moved to the marker, so the trigger key is dropped.
-  # $1 is key when a trigger key calls, or peek to only check: status 0 and REPLY set to the
-  # length of the word when it would expand.
+  # $1 is key when a trigger key calls and the expansion may be highlighted, or peek to only
+  # check: status 0 and REPLY set to the length of the word when it would expand.
   _abx_expand() {
     emulate -L zsh
     local w=${LBUFFER##*@WORD_END@}
@@ -110,9 +110,10 @@ const WIDGETS: &str = r##"
   }
 
   # An expansion inserts the key as typed. A key that does not expand runs the widget it had
-  # before abx loaded, so magic-space still expands history.
+  # before abx loaded, so magic-space still expands history. Without the highlight hook, nothing
+  # would remove a highlight, so the key asks for one only when the hook is installed.
   _abx_widget_expand() {
-    _abx_expand key
+    _abx_expand ${_abx_hooked+key}
     case $? in
       (0) zle .self-insert ;;
       (1) zle ${_abx_next[$KEYS]:-.self-insert} ;;
