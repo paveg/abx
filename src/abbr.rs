@@ -149,10 +149,6 @@ impl Expansion {
         Ok(Expansion { text: text.to_owned(), cursor: None })
     }
 
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
     /// The text before and after the cursor marker. Without a marker, the right side is empty.
     pub fn split(&self) -> (&str, &str) {
         self.text.split_at(self.cursor.unwrap_or(self.text.len()))
@@ -218,6 +214,13 @@ impl AbbrSet {
 
     pub fn len(&self) -> usize {
         self.command.len() + self.global.len()
+    }
+}
+
+#[cfg(test)]
+impl Expansion {
+    pub fn text(&self) -> &str {
+        &self.text
     }
 }
 
