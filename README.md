@@ -178,8 +178,9 @@ remove.
 
 The precmd hook costs up to five `stat` calls and one short read of the cache's first line.
 Startup costs one `source` of a script of about 9 KB for 100 abbreviations. In an interactive
-shell, abx also reads what Space, `;`, `|` and `&` are bound to, through a temp file and without
-starting a process.
+shell, abx also copies the main keymap (`bindkey -N`). The first Space, `;`, `|` or `&` that
+does not expand reads from that copy what the key ran before, once per shell, through a temp
+file and without starting a process.
 
 Measured on Linux, x86_64, with 100 abbreviations:
 
