@@ -1,4 +1,5 @@
 # Minimal interactive zsh for the demo recording.
+setopt interactive_comments
 PROMPT='%F{blue}%~%f %# '
 export ABX_CONFIG=$PWD/demo/config.toml
 export XDG_CACHE_HOME=$PWD/demo/.cache

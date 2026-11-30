@@ -24,6 +24,8 @@ jobs:
         with:
           name: demo-gif
           path: demo/demo.gif
+      - name: print the recorded frames as text
+        run: cat demo/demo.txt
 
   macos-binary:
     name: build macOS binary
