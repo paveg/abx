@@ -31,6 +31,8 @@ abx does.
 - **JSON ignores presentation.** `--color`, `NO_COLOR` and whether stdout is a terminal change
   human output only. `--json` output is the same bytes either way. Human rendering lives in
   `src/ui.rs` and in the `*_human` functions.
+- **The plugin ends with the loader.** `abx.plugin.zsh` ends with `LOADER` from `src/zsh.rs`,
+  byte for byte, and `tests/cli.rs` fails otherwise. Change the loader there, then copy it.
 - **`_abx_gen` and `_abx_pid` stay exported.** The generated script exports `_abx_gen`, the
   generation it was built from, and `_abx_pid`, the PID of the shell that sourced it, in the one
   `typeset -gx` statement it already had. Every process that shell starts inherits both, so
@@ -46,6 +48,8 @@ cargo test                        # zsh end-to-end tests skip when zsh is missin
 ABX_REQUIRE_ZSH=1 cargo test      # make a missing zsh a failure, as CI does
 cargo build --release
 zsh -f bench/bench.zsh target/release/abx
+nix flake check                   # the package with its tests, and the home-manager module
+goreleaser release --snapshot --clean   # needs zig and cargo-zigbuild; writes dist/
 ```
 
 | Path | Contents |
@@ -61,7 +65,32 @@ zsh -f bench/bench.zsh target/release/abx
 | `src/ui.rs` | Color, status marks, the error renderer, and the guide that bare `abx` prints. |
 | `src/main.rs` | CLI, JSON output, and human output for `ls` and edits. |
 | `tests/cli.rs` | Tests that run the binary. |
-| `tests/e2e/run.zsh` | zpty tests that type into a real interactive zsh. |
+| `tests/e2e/run.zsh` | zpty tests that type into a real interactive zsh, and `abx.plugin.zsh` tests. |
+| `abx.plugin.zsh` | The entry file for zsh plugin managers. |
+| `flake.nix`, `nix/` | The Nix package, overlay, app and home-manager module, and their checks. |
+| `.goreleaser.yaml` | Release builds, archives, changelog and the Homebrew cask. |
+| `.github/actions/release-tools` | The pinned zig, cargo-zigbuild and GoReleaser versions. |
+
+## Release
+
+1. Set `version` in `Cargo.toml` to `X.Y.Z`, run `cargo build` to update `Cargo.lock`, and
+   merge the change to `main`.
+2. Tag the merge commit on `main` and push the tag:
+
+   ```sh
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+
+`.github/workflows/release.yml` stops when the tag is not `v` followed by the `Cargo.toml`
+version, because `abx --version` prints that version. Otherwise GoReleaser builds static Linux
+binaries and macOS binaries for x86_64 and arm64, then publishes the archives, a checksums file
+and a changelog grouped by commit type. It also pushes `Casks/abx.rb` to `paveg/homebrew-tap`.
+A tag with a prerelease suffix, such as `v0.2.0-rc.1`, does not update the tap.
+
+The workflow needs the repository secret `HOMEBREW_TAP_GITHUB_TOKEN`: a fine-grained token for
+`paveg/homebrew-tap` only, with Contents read and write. Every PR runs `goreleaser check`, a
+snapshot build, the snapshot's arm64 binary on macOS, and `nix flake check`.
 
 ## Config schema
 

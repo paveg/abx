@@ -23,13 +23,75 @@ The demo was recorded with VHS in a real zsh on CI.
 
 ## Install
 
-abx needs zsh. Build it with a Rust toolchain:
+abx needs zsh. Install the `abx` binary one of these ways, then follow the
+[quick start](#quick-start). Homebrew and the release archives are available from the first
+release.
+
+### Homebrew
+
+```sh
+brew install paveg/tap/abx
+```
+
+### Nix
+
+Run abx from the flake, or install it into your profile:
+
+```sh
+nix run github:paveg/abx -- --version
+nix profile add github:paveg/abx
+```
+
+The flake also exports `overlays.default`, which adds `pkgs.abx`, and a home-manager module:
+
+```nix
+# flake.nix: inputs.abx.url = "github:paveg/abx";
+# home-manager: imports = [ inputs.abx.homeModules.default ];
+programs.zsh.enable = true;
+programs.abx = {
+  enable = true;
+  settings.abbr = [
+    { key = "gs"; expand = "git status"; }
+  ];
+};
+```
+
+The module loads abx in `.zshrc` after the default `initContent` and before
+zsh-syntax-highlighting, so skip `abx setup --write`. `settings` becomes a read-only
+`~/.config/abx/config.toml`, checked at build time, and `abx add` cannot edit it. Leave
+`settings` out to keep a config that `abx add` edits. `home-manager switch` rebuilds the cache,
+and open shells reload it at the next prompt. `homeManagerModules.default` is the same module.
+
+### Cargo
+
+abx is not on crates.io yet. Build it with a Rust toolchain:
 
 ```sh
 cargo install --git https://github.com/paveg/abx
 ```
 
-Homebrew and Nix packages are coming.
+### Release archive
+
+Each [release](https://github.com/paveg/abx/releases) has a `.tar.gz` for Linux (static, x86_64
+and arm64) and macOS (x86_64 and arm64), and a checksums file. An archive holds `abx`,
+`abx.plugin.zsh`, `README.md` and `LICENSE`. Put `abx` in a directory on your `PATH`, or unpack
+the archive anywhere and source its `abx.plugin.zsh`, which finds the `abx` next to it.
+
+### Plugin managers
+
+A plugin manager can load abx through `abx.plugin.zsh` instead of the `.zshrc` loader. The plugin
+runs the `abx` on your `PATH`, so install the binary first. List abx after plugins that bind
+keys and before zsh-syntax-highlighting.
+
+| Manager | Add abx |
+| --- | --- |
+| sheldon | `[plugins.abx]` with `github = "paveg/abx"` in `plugins.toml` |
+| zinit | `zinit light paveg/abx` |
+| antidote | `paveg/abx` in `.zsh_plugins.txt` |
+| oh-my-zsh | Clone the repository to `$ZSH_CUSTOM/plugins/abx` and add `abx` to `plugins` |
+
+Then run `abx setup` without `--write`: it creates the config, and the plugin replaces the
+loader. `abx doctor` reports `zshrc` as a warning, because `.zshrc` has no loader line.
 
 ## Quick start
 
