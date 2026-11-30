@@ -145,10 +145,14 @@ const WIDGETS: &str = r##"
     zle -N accept-line _abx_widget_accept
     # Record what each trigger key runs in the main keymap. A builtin widget such as magic-space
     # is recorded by its dot name: plugins that wrap every widget also wrap abx-expand, so they
-    # would otherwise run twice. This subshell is the only process abx starts at startup.
+    # would otherwise run twice. bindkey can only print, so its output goes through a temp file:
+    # $(<file) and zf_rm run in this shell, which keeps startup free of forks.
     typeset -gA _abx_next
-    local line w k km
-    for line in ${(f)"$(for k in ' ' ';' '|' '&'; do bindkey -M main $k; done)"}; do
+    local line w k km f=${TMPPREFIX:-/tmp/zsh}abx.$$
+    { for k in ' ' ';' '|' '&'; do bindkey -M main $k; done } >| $f
+    local -a lines=(${(f)"$(<$f)"})
+    zmodload -F zsh/files b:zf_rm 2>/dev/null && zf_rm -f -- $f
+    for line in $lines; do
       w=${line##* } k=${line[2]}
       [[ $line == \"?\"\ * && $w != (abx-expand|undefined-key) ]] && (( ${+widgets[$w]} )) || continue
       (( ${+widgets[.$w]} )) && w=.$w
