@@ -1,7 +1,7 @@
 //! What the zsh widget does to the text left of the cursor, written once in Rust.
 //!
-//! `abx expand` runs these rules directly. The zsh script gets [`SEPARATORS`] and
-//! [`PREFIX_COMMANDS`] emitted from here, so both sides share one table.
+//! `abx expand` runs these rules directly. The zsh script gets [`SEPARATORS`], [`PRECOMMANDS`]
+//! and [`KEYWORDS`] emitted from here, so both sides share one table.
 
 use serde::Serialize;
 
@@ -12,8 +12,26 @@ use crate::abbr::{AbbrSet, Expansion, Key, Scope};
 /// their own.
 pub const SEPARATORS: &[char] = &[';', '|', '&', '(', '\n'];
 
-/// Precommand words that leave the next word in command position.
-pub const PREFIX_COMMANDS: &[&str] = &["sudo", "command", "builtin", "exec", "nocorrect", "noglob", "env"];
+/// A command that runs the command after it, such as `sudo`.
+pub struct Precommand {
+    pub name: &'static str,
+    /// Short options that take the next word as their argument, as `-u` does in `sudo -u root`.
+    pub options_with_argument: &'static str,
+}
+
+/// Precommands. Their options and option arguments keep the next word in command position.
+pub const PRECOMMANDS: &[Precommand] = &[
+    Precommand { name: "sudo", options_with_argument: "CDRTUacgprtu" },
+    Precommand { name: "env", options_with_argument: "CPSu" },
+    Precommand { name: "exec", options_with_argument: "a" },
+    Precommand { name: "command", options_with_argument: "" },
+    Precommand { name: "builtin", options_with_argument: "" },
+    Precommand { name: "nocorrect", options_with_argument: "" },
+    Precommand { name: "noglob", options_with_argument: "" },
+];
+
+/// Reserved words that leave the next word in command position.
+pub const KEYWORDS: &[&str] = &["if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"];
 
 /// Split `lbuffer` into the text before the last word and the last word. The word is everything
 /// after the last whitespace character or separator, so `ls;gs` ends in the word `gs`.
@@ -26,22 +44,61 @@ pub fn split_word(lbuffer: &str) -> (&str, &str) {
     lbuffer.split_at(start)
 }
 
-/// Whether a word typed right after `before` is in command position: at the start of the line,
-/// after a separator, or after a precommand word that is itself in command position.
-pub fn at_command_position(mut before: &str) -> bool {
-    loop {
-        before = before.trim_end_matches([' ', '\t']);
-        match before.chars().next_back() {
-            None => return true,
-            Some(c) if SEPARATORS.contains(&c) => return true,
-            Some(_) => {}
-        }
-        let (rest, word) = split_word(before);
-        if !PREFIX_COMMANDS.contains(&word) {
-            return false;
-        }
-        before = rest;
+/// What the next word of a simple command is, given the words before it.
+#[derive(Clone, Copy)]
+enum Position {
+    Command,
+    /// An option of the precommand, or a command.
+    Options(&'static Precommand),
+    /// The argument of the precommand's last option.
+    OptionArgument(&'static Precommand),
+}
+
+/// Whether a word typed right after `before` is in command position. The walk reads the blank-
+/// separated words after the last separator. Assignments, keywords, and precommands with their
+/// options keep command position. Any other word ends it.
+pub fn at_command_position(before: &str) -> bool {
+    let command = before.rsplit(SEPARATORS).next().unwrap_or_default();
+    let mut position = Position::Command;
+    for word in command.split([' ', '\t']).filter(|w| !w.is_empty()) {
+        let Some(next) = step(position, word) else { return false };
+        position = next;
     }
+    !matches!(position, Position::OptionArgument(_))
+}
+
+/// The position after `word`, or `None` when `word` is a command or its argument.
+fn step(position: Position, word: &str) -> Option<Position> {
+    match position {
+        Position::OptionArgument(p) => return Some(Position::Options(p)),
+        Position::Options(_) if word == "--" => return Some(Position::Command),
+        Position::Options(_) if word.starts_with("--") => return Some(position),
+        Position::Options(p) => {
+            if let Some(letters) = word.strip_prefix('-') {
+                // The first letter that takes an argument takes the rest of the word, or the next
+                // word when it is the last letter.
+                let first = letters.find(|c| p.options_with_argument.contains(c));
+                let next_is_argument = first.is_some_and(|i| i + 1 == letters.len());
+                return Some(if next_is_argument { Position::OptionArgument(p) } else { position });
+            }
+        }
+        Position::Command => {}
+    }
+    if let Some(p) = PRECOMMANDS.iter().find(|p| p.name == word) {
+        Some(Position::Options(p))
+    } else if KEYWORDS.contains(&word) || is_assignment(word) {
+        Some(Position::Command)
+    } else {
+        None
+    }
+}
+
+/// `NAME=value` or `NAME+=value`, which sets a variable for the command after it.
+fn is_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else { return false };
+    let mut chars = name.strip_suffix('+').unwrap_or(name).chars();
+    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || c == '_')
 }
 
 /// Whether the word after `before` is not a shell word of its own: `before` leaves a quote open,
@@ -201,8 +258,63 @@ mod tests {
     }
 
     #[test]
+    fn assignments_precommand_options_and_keywords_keep_command_position() {
+        for before in [
+            "FOO=1 ",
+            "A=1 B=2 ",
+            "PATH+=:/x ",
+            "_x=\"a\" ",
+            "FOO=1 sudo ",
+            "sudo FOO=1 ",
+            "sudo -u root ",
+            "sudo -uroot ",
+            "sudo -Eu root ",
+            "sudo -E ",
+            "sudo -E -g wheel -H ",
+            "sudo --preserve-env ",
+            "sudo --user=root ",
+            "sudo -- ",
+            "sudo -u root env -i FOO=1 ",
+            "env -i ",
+            "env - ",
+            "env -u HOME -C /tmp ",
+            "exec -a name ",
+            "command -p ",
+            "if ",
+            "if true; then ",
+            "else ",
+            "elif ",
+            "for x in a b; do ",
+            "while ",
+            "until ",
+            "! ",
+            "{ ",
+            "time ",
+            "if ! FOO=1 sudo -u root ",
+        ] {
+            let line = format!("{before}gs");
+            assert_eq!(expanded(&line), Some(format!("{before}git status")), "{line:?}");
+        }
+    }
+
+    #[test]
     fn command_abbreviation_stays_put_in_argument_position() {
-        for input in ["echo gs", "git gs", "echo sudo gs", "sudo -u root gs", "FOO=1 gs"] {
+        for input in [
+            "echo gs",
+            "git gs",
+            "echo sudo gs",
+            "sudo -u gs",
+            "sudo -Eu gs",
+            "env -C gs",
+            "exec -a gs",
+            "echo FOO=1 gs",
+            "1A=1 gs",
+            "A-B=1 gs",
+            "=1 gs",
+            "if true gs",
+            "echo if gs",
+            "echo { gs",
+        ] {
             assert_eq!(reason(input), Reason::NotCommandPosition, "{input:?}");
         }
     }
@@ -253,11 +365,15 @@ mod tests {
         assert_eq!(cursor, "git status".len());
     }
 
+    fn prefixes() -> Vec<&'static str> {
+        PRECOMMANDS.iter().map(|p| p.name).chain(KEYWORDS.iter().copied()).collect()
+    }
+
     proptest! {
         #[test]
-        fn prefix_commands_keep_command_position(
+        fn precommands_and_keywords_keep_command_position(
             head in "[a-z ;|&(]{0,12}",
-            prefix in prop::sample::select(PREFIX_COMMANDS),
+            prefix in prop::sample::select(prefixes()),
         ) {
             let line = format!("{head} ");
             if at_command_position(&line) {
@@ -268,9 +384,15 @@ mod tests {
 
         #[test]
         fn a_plain_word_ends_command_position(head in "[a-z ;|&(]{0,12}", word in "[a-z]{1,8}") {
-            prop_assume!(!PREFIX_COMMANDS.contains(&word.as_str()));
+            prop_assume!(!prefixes().contains(&word.as_str()));
             let line = format!("{head} {word} ");
             prop_assert!(!at_command_position(&line));
+        }
+
+        #[test]
+        fn a_separator_starts_a_new_command(head in "[a-z -]{0,16}", sep in prop::sample::select(SEPARATORS)) {
+            let line = format!("{head}{sep}");
+            prop_assert!(at_command_position(&line));
         }
     }
 }

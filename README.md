@@ -93,8 +93,12 @@ the JSON Schema of the file.
 - The word is the text after the last whitespace or separator (`;`, `|`, `&` or `(`) before the
   cursor, so `ls;gs` expands `gs`.
 - A word is in command position at the start of the line or after `;`, `|`, `&`, `&&`, `||`,
-  `(` or a newline. The precommand words `sudo`, `command`, `builtin`, `exec`, `nocorrect`,
-  `noglob` and `env` keep the next word in command position, so `sudo gs` expands.
+  `(` or a newline. These words before it keep it in command position:
+  - Variable assignments, as in `FOO=1 gs` and `A=1 B+=2 gs`.
+  - The keywords `if`, `then`, `else`, `elif`, `do`, `while`, `until`, `!`, `{` and `time`.
+  - The precommands `sudo`, `env`, `exec`, `command`, `builtin`, `nocorrect` and `noglob`, with
+    their options. So `sudo gs`, `sudo -E gs`, `sudo -u root gs` and `env -i gs` all expand. In
+    `sudo -u gs`, the word `gs` is the argument of `-u`, so it does not expand.
 - When a key exists in both scopes, the command abbreviation wins in command position and the
   global one wins elsewhere.
 - A word inside an open quote, or glued to the previous word by an escaped space, does not
@@ -157,8 +161,11 @@ startup time to the job summary. Run it yourself with `zsh -f bench/bench.zsh ta
 
 ## Limitations
 
-- Command position does not recognize precommand options (`sudo -u root gs`), variable
-  assignments (`FOO=1 gs`), or keywords such as `if`, `then`, `do`, `{` and `!`.
+- abx knows which short options of `sudo`, `env` and `exec` take an argument, from a table in
+  `src/line.rs`. A long option with a separate argument, as in `sudo --user root gs`, ends command
+  position. Write `sudo --user=root gs` or `sudo -u root gs`.
+- Command position splits words on blanks. An assignment whose quoted value holds a blank, as in
+  `FOO="a b" gs`, ends command position.
 - abx binds Space, `;`, `|`, `&` and Ctrl+Space in the `emacs` and `viins` keymaps. This replaces
   a Space binding such as `magic-space`; history expansion still happens when the line runs.
   Enter is handled by wrapping the `accept-line` widget, so other wrappers keep working.

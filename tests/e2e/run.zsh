@@ -151,6 +151,17 @@ t_line 'global abbreviation expands in argument position' 'ls G ' 'ls | grep ' 1
 t_line 'expands after sudo' 'sudo gs ' 'sudo git status ' 16
 t_line 'expands after a pipe' 'ls | gs ' 'ls | git status ' 16
 t_line 'expands after &&' 'make && gs ' 'make && git status ' 19
+t_line 'expands after an assignment' 'FOO=1 gs ' 'FOO=1 git status ' 17
+t_line 'expands after two assignments' 'A=1 B=2 gs ' 'A=1 B=2 git status ' 19
+t_line 'expands after a sudo option and its argument' 'sudo -u root gs ' 'sudo -u root git status ' 24
+t_line 'expands after a sudo flag' 'sudo -E gs ' 'sudo -E git status ' 19
+t_line 'expands after an env flag' 'env -i gs ' 'env -i git status ' 18
+t_line 'an option argument is not in command position' 'sudo -u gs ' 'sudo -u gs ' 11
+t_line 'expands after if' 'if gs ' 'if git status ' 14
+t_line 'expands after do' 'while true; do gs ' 'while true; do git status ' 26
+t_line 'expands after !' '! gs ' '! git status ' 13
+t_line 'expands after {' '{ gs ' '{ git status ' 13
+t_line 'expands after time' 'time gs ' 'time git status ' 16
 t_line 'semicolon triggers expansion' 'gs;' 'git status;' 11
 t_line 'pipe triggers expansion' 'gs|' 'git status|' 11
 t_line 'ampersand triggers expansion' 'gs&' 'git status&' 11
