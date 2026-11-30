@@ -60,7 +60,7 @@ const WIDGETS: &str = r##"
         (@PREFIX_COMMANDS@) ;;
         (*) return 1 ;;
       esac
-      p=${p[1,$#p-$#t]}
+      p=${p[1,${#p}-${#t}]}
     done
   }
 
@@ -70,7 +70,7 @@ const WIDGETS: &str = r##"
     emulate -L zsh
     local w=${LBUFFER##*[[:space:]]}
     [[ -n $w ]] || return 1
-    local pre=${LBUFFER[1,$#LBUFFER-$#w]} v r
+    local pre=${LBUFFER[1,${#LBUFFER}-${#w}]} v r
     integer m=0
     if (( ${+_abx_cmd[$w]} )) && _abx_cmdpos "$pre"; then
       v=${_abx_cmd[$w]}
