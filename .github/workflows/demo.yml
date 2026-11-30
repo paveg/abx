@@ -26,6 +26,12 @@ jobs:
           path: demo/demo.gif
       - name: print the recorded frames as text
         run: cat demo/demo.txt
+      - name: print the GIF as base64 for tools that cannot fetch artifacts
+        run: |
+          echo "ABX-GIF-BEGIN"
+          base64 -w0 demo/demo.gif
+          echo
+          echo "ABX-GIF-END"
 
   macos-binary:
     name: build macOS binary
