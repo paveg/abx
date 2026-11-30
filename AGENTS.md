@@ -198,7 +198,7 @@ config does not parse. `bindings` appears only when `.zshrc` loads abx.
 | `shell` | Fail: `_abx_gen` is not in the environment. Warn: it differs from the cache's generation. |
 | `commands` | Warn, once per key: a command abbreviation hides a program on `PATH`. |
 | `scopes` | Warn, once per key: the key is in both scopes. |
-| `bindings` | Warn: a `.zshrc` line after the loader binds Space, `;`, `\|` or `&`, or loads oh-my-zsh. |
+| `bindings` | Warn: a command on a `.zshrc` line after the loader, such as `[[ -o interactive ]] && bindkey ' ' magic-space`, binds or removes Space, `;`, `\|` or `&` in `main`, `emacs` or `viins`, or loads oh-my-zsh. |
 
 ### `schema`
 

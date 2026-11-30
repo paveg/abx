@@ -884,3 +884,25 @@ fn doctor_reports_config_errors_and_late_key_bindings() {
     assert_eq!(r["checks"][0]["hint"], "try \"gs\" instead");
     assert!(r["checks"][0]["message"].as_str().unwrap().contains(":2:7: key contains whitespace"));
 }
+
+#[test]
+fn doctor_warns_only_about_bindkey_of_a_trigger_key() {
+    let env = Env::new();
+    env.json(&["setup", "--write"], 0);
+    let zshrc = env.dir.path().join(".zshrc");
+    let loaded = fs::read_to_string(&zshrc).unwrap();
+    let bindings = |extra: &str| {
+        fs::write(&zshrc, format!("{loaded}{extra}")).unwrap();
+        let r = doctor(&env, None, 1);
+        r["checks"].as_array().unwrap().last().unwrap().clone()
+    };
+    let quiet =
+        "bindkey -s '^G' 'git status'\nbindkey \"^[[1;5C\" \"forward-word\"\nbindkey -M vicmd ' ' x\n";
+    assert_eq!(bindings(quiet)["status"], "pass");
+    let first = loaded.lines().count() + 1;
+    let noisy = "[[ -o interactive ]] && bindkey \" \" magic-space\nif true; then builtin bindkey -M viins ';' x; fi\nbindkey -r '|'\n";
+    let check = bindings(noisy);
+    assert_eq!(check["status"], "warn");
+    let lines = format!("line {}, {}, {} may rebind", first, first + 1, first + 2);
+    assert!(check["message"].as_str().unwrap().contains(&lines), "{check}");
+}

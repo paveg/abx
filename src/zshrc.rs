@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use crate::line::{KEYWORDS, PRECOMMANDS};
 use crate::zsh;
 
 pub const BEGIN: &str = "# >>> abx >>>";
@@ -111,14 +112,78 @@ pub fn find_loader(zshrc: &[u8]) -> Option<Loader> {
         .or(block)
 }
 
-/// Whether a `.zshrc` line can change what Space, `;`, `|` or `&` run: a `bindkey` of one of
-/// them, or loading oh-my-zsh, whose key bindings set Space to magic-space.
+/// Whether a `.zshrc` line can change what Space, `;`, `|` or `&` run: a command on it that binds
+/// or removes one of them in a keymap abx binds, or that loads oh-my-zsh, whose key bindings set
+/// Space to magic-space.
 pub fn rebinds_trigger(line: &str) -> bool {
-    const KEYS: &[&str] = &["' '", "\" \"", "';'", "\";\"", "'|'", "\"|\"", "'&'", "\"&\""];
-    let line = line.trim_start();
-    !line.starts_with('#')
-        && ((line.starts_with("bindkey") && KEYS.iter().any(|k| line.contains(k)))
-            || line.contains("oh-my-zsh.sh"))
+    commands(line).iter().any(|words| match command(words) {
+        [name, args @ ..] if name == "bindkey" => binds_trigger(args),
+        words => words.iter().any(|w| w.contains("oh-my-zsh.sh")),
+    })
+}
+
+/// The words from the command name on, after keywords such as `then` and precommands such as
+/// `builtin`.
+fn command(words: &[String]) -> &[String] {
+    let leading = words
+        .iter()
+        .take_while(|w| KEYWORDS.contains(&w.as_str()) || PRECOMMANDS.iter().any(|p| p.name == *w))
+        .count();
+    &words[leading..]
+}
+
+/// Whether `bindkey ARGS` binds or removes Space, `;`, `|` or `&` in `main`, `emacs` or `viins`,
+/// the keymaps abx binds. Listing and keymap commands such as `-l` and `-N` bind nothing.
+fn binds_trigger(args: &[String]) -> bool {
+    let mut rest = args;
+    let mut keymap = "main";
+    let (mut remove, mut range) = (false, false);
+    while let [arg, tail @ ..] = rest {
+        let Some(letters) = arg.strip_prefix('-').filter(|l| !l.is_empty()) else { break };
+        rest = tail;
+        if letters == "-" {
+            break;
+        }
+        // -M takes the keymap from the rest of the word, or else the next word.
+        let (flags, named) = letters.split_once('M').map_or((letters, None), |(f, k)| (f, Some(k)));
+        if flags.contains(|c| "ANlLdDp".contains(c)) {
+            return false;
+        }
+        for flag in flags.chars() {
+            match flag {
+                'r' => remove = true,
+                'R' => range = true,
+                'a' => keymap = "vicmd",
+                'e' => keymap = "emacs",
+                'v' => keymap = "viins",
+                _ => {}
+            }
+        }
+        match named {
+            Some("") => {
+                keymap = rest.first().map_or("", String::as_str);
+                rest = rest.get(1..).unwrap_or_default();
+            }
+            Some(name) => keymap = name,
+            None => {}
+        }
+    }
+    if !matches!(keymap, "main" | "emacs" | "viins") {
+        return false;
+    }
+    // -r removes every key it names; otherwise the first word is the key and the next its widget.
+    let keys = if remove { rest } else { rest.get(..1).unwrap_or_default() };
+    keys.iter().any(|key| {
+        const TRIGGERS: [char; 4] = [' ', ';', '|', '&'];
+        let mut chars = key.chars();
+        match (chars.next(), chars.next(), chars.next(), chars.next()) {
+            (Some(c), None, ..) => TRIGGERS.contains(&c),
+            (Some(from), Some('-'), Some(to), None) if range => {
+                TRIGGERS.iter().any(|t| (from..=to).contains(t))
+            }
+            _ => false,
+        }
+    })
 }
 
 #[cfg(test)]
@@ -174,10 +239,36 @@ mod tests {
 
     #[test]
     fn spots_lines_that_rebind_trigger_keys() {
-        for line in ["bindkey ' ' magic-space", "  bindkey -M emacs \"|\" x", "source $ZSH/oh-my-zsh.sh"] {
+        for line in [
+            "bindkey ' ' magic-space",
+            "  bindkey -M emacs \"|\" x",
+            "bindkey -Mviins ';' x",
+            "bindkey -v -- '&' x",
+            "[[ -o interactive ]] && bindkey \" \" magic-space",
+            "if true; then builtin bindkey $' ' x; fi",
+            "bindkey -r '^X' '|'",
+            "bindkey -R ' '-'~' self-insert",
+            "bindkey -s ' ' 'x'",
+            "source $ZSH/oh-my-zsh.sh",
+        ] {
             assert!(rebinds_trigger(line), "{line}");
         }
-        for line in ["bindkey '^ ' x", "# bindkey ' ' x", "bindkey -e", "echo ' '"] {
+        for line in [
+            "bindkey '^ ' x",
+            "# bindkey ' ' x",
+            "x=1 # bindkey ' ' x",
+            "bindkey -e",
+            "echo ' '",
+            "bindkey -s '^G' 'git status'",
+            "bindkey \"^[[1;5C\" \"forward-word\"",
+            "bindkey ';x' y",
+            "bindkey -M vicmd ' ' x",
+            "bindkey -a ' ' x",
+            "bindkey -Mvicmd '|' x",
+            "bindkey -N mine ' '",
+            "bindkey -R 'a'-'z' self-insert",
+            "bindkey x ' '",
+        ] {
             assert!(!rebinds_trigger(line), "{line}");
         }
     }
