@@ -3,9 +3,9 @@
 Type `gs`, press Space, and abx rewrites the line to `git status` before you run it, so your
 history keeps the full command.
 
-![Typing gs and Space in zsh turns the line into git status](demo/demo.gif)
+![Typing gs and Space in zsh turns the line into git status](docs/demo.gif)
 
-CI records this demo from the current build.
+The demo was recorded with VHS in a real zsh on CI.
 
 ## Why abx
 
