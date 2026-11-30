@@ -396,14 +396,44 @@ fn position(tables: &ArrayOfTables, scope: Scope, key: &Key) -> Option<usize> {
     })
 }
 
+/// The file that writing `path` changes: the end of its chain of symlinks, which need not exist
+/// yet. Creates the directory of a path that is not a link. A link into a missing directory is an
+/// error, so a write never replaces the link itself.
+pub fn write_target(path: &Path) -> io::Result<PathBuf> {
+    let mut target = path.to_owned();
+    // Linux gives up on a chain of 40 links (ELOOP).
+    for _ in 0..40 {
+        let next = match fs::read_link(&target) {
+            Ok(next) => next,
+            Err(e) if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::NotFound) => {
+                let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+                if target == path {
+                    fs::create_dir_all(dir)?;
+                } else if !dir.is_dir() {
+                    let message = format!(
+                        "{} is a symlink to {}, but {} does not exist",
+                        path.display(),
+                        target.display(),
+                        dir.display()
+                    );
+                    return Err(io::Error::new(io::ErrorKind::NotFound, message));
+                }
+                return Ok(target);
+            }
+            Err(e) => return Err(e),
+        };
+        target = target.parent().map_or_else(|| next.clone(), |dir| dir.join(&next));
+    }
+    Err(io::Error::other(format!("{}: too many levels of symbolic links", path.display())))
+}
+
 /// Replace `path` with `contents` in one rename, so readers never see a partial file. Writes
 /// through a symlink to its target, so dotfile managers keep their links, and keeps the target's
 /// permissions. `durable` adds an fsync before the rename; files abx can regenerate skip it.
 pub fn write_atomic(path: &Path, contents: &[u8], durable: bool) -> io::Result<()> {
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let target = write_target(path)?;
     let name = target.file_name().ok_or_else(|| io::Error::other("path has no file name"))?;
     let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id()));
     let write = || {
         let mut file = fs::File::create(&tmp)?;

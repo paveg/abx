@@ -598,6 +598,99 @@ fn setup_prints_the_loader_and_writes_it_only_with_write() {
     assert_eq!(fs::read_to_string(&zshrc).unwrap(), "eval \"$(abx init zsh)\"\n");
 }
 
+fn inode(path: &Path) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(&fs::metadata(path).unwrap())
+}
+
+fn mode(path: &Path) -> u32 {
+    std::os::unix::fs::PermissionsExt::mode(&fs::metadata(path).unwrap().permissions()) & 0o777
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn setup_write_changes_zshrc_in_place() {
+    let env = Env::new();
+    let zshrc = env.dir.path().join(".zshrc");
+    let dotfile = env.dir.path().join("dotfiles-zshrc");
+    fs::write(&dotfile, "bindkey -e\n").unwrap();
+    fs::hard_link(&dotfile, &zshrc).unwrap();
+    let ino = inode(&zshrc);
+    assert_eq!(env.json(&["setup", "--write"], 0)["zshrc"]["loader"], "added");
+    assert_eq!(fs::read_to_string(&dotfile).unwrap(), format!("bindkey -e\n\n{}", block(&env)));
+    assert_eq!(inode(&zshrc), ino, "a hard link must keep sharing the file");
+
+    let old = "# >>> abx >>>\nsource old\n# <<< abx <<<\n";
+    fs::write(&dotfile, format!("a\n{old}b\n")).unwrap();
+    assert_eq!(env.json(&["setup", "--write"], 0)["zshrc"]["loader"], "updated");
+    assert_eq!(fs::read_to_string(&dotfile).unwrap(), format!("a\n{}b\n", block(&env)));
+    assert_eq!(inode(&zshrc), ino);
+
+    // A read-only .zshrc stays the same file with the same mode. Only a user who may write it,
+    // such as root, gets the loader added.
+    fs::write(&zshrc, "bindkey -e\n").unwrap();
+    set_mode(&zshrc, 0o444);
+    let writable = fs::OpenOptions::new().append(true).open(&zshrc).is_ok();
+    let out = env.run(&["--json", "setup", "--write"]);
+    assert_eq!((inode(&zshrc), mode(&zshrc)), (ino, 0o444));
+    if writable {
+        assert_eq!(out.status.code(), Some(0));
+    } else {
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(fs::read_to_string(&zshrc).unwrap(), "bindkey -e\n");
+    }
+
+    // A writable .zshrc in a directory abx may not create files in.
+    let zdotdir = env.dir.path().join("zdot");
+    fs::create_dir(&zdotdir).unwrap();
+    fs::write(zdotdir.join(".zshrc"), "bindkey -e\n").unwrap();
+    set_mode(&zdotdir, 0o555);
+    let out = env.cmd(&["--json", "setup", "--write"]).env("ZDOTDIR", &zdotdir).output().unwrap();
+    set_mode(&zdotdir, 0o755);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(fs::read_to_string(zdotdir.join(".zshrc")).unwrap().ends_with(&block(&env)));
+}
+
+#[test]
+fn writes_go_through_dangling_symlinks_and_never_replace_them() {
+    let env = Env::new();
+    let dotfiles = env.dir.path().join("dotfiles");
+    fs::create_dir(&dotfiles).unwrap();
+    let zshrc = env.dir.path().join(".zshrc");
+    std::os::unix::fs::symlink("dotfiles/zshrc", &zshrc).unwrap();
+    fs::create_dir_all(env.config().parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(dotfiles.join("abx.toml"), env.config()).unwrap();
+
+    env.json(&["setup", "--write"], 0);
+    assert!(fs::symlink_metadata(&zshrc).unwrap().file_type().is_symlink());
+    assert!(fs::symlink_metadata(env.config()).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read_to_string(dotfiles.join("zshrc")).unwrap(), block(&env));
+    assert!(fs::read_to_string(dotfiles.join("abx.toml")).unwrap().contains("# [[abbr]]"));
+    env.json(&["add", "gs", "git status"], 0);
+    assert!(fs::symlink_metadata(env.config()).unwrap().file_type().is_symlink());
+    assert!(fs::read_to_string(dotfiles.join("abx.toml")).unwrap().contains("git status"));
+
+    // A link into a directory that does not exist is refused, and stays a link.
+    let missing = env.dir.path().join("missing");
+    let relink = |path: &Path, target: &Path| {
+        fs::remove_file(path).unwrap();
+        std::os::unix::fs::symlink(target, path).unwrap();
+    };
+    relink(&env.config(), &missing.join("abx.toml"));
+    let err = env.json(&["add", "gd", "git diff"], 1);
+    assert_eq!(err["error"]["code"], "io");
+    assert!(err["error"]["message"].as_str().unwrap().contains("symlink"), "{err}");
+    assert!(fs::symlink_metadata(env.config()).unwrap().file_type().is_symlink());
+    relink(&env.config(), &dotfiles.join("abx.toml"));
+    relink(&zshrc, &missing.join("zshrc"));
+    let err = env.json(&["setup", "--write"], 1);
+    assert!(err["error"]["message"].as_str().unwrap().contains("symlink"), "{err}");
+    assert!(fs::symlink_metadata(&zshrc).unwrap().file_type().is_symlink());
+    assert!(!missing.exists());
+}
+
 #[test]
 fn setup_counts_what_a_zsh_abbr_import_would_do() {
     let env = Env::new();

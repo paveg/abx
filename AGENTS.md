@@ -24,8 +24,10 @@ abx does.
   its source code. `abx import zsh-abbr` is inferred from the format of user abbreviation files
   only.
 - **Idempotent edits.** Adding an identical abbreviation or removing a missing one succeeds
-  without writing. Config and cache writes are atomic renames. `abx setup` plans every step
-  before it writes, and a second run changes nothing.
+  without writing. Config and cache writes are atomic renames. `.zshrc` is edited in place, so
+  its mode, owner, hard links and symlinks stay. No write replaces a symlink: a write goes to the
+  end of the link chain, and a link into a missing directory is an error. `abx setup` plans every
+  step before it writes, and a second run changes nothing.
 - **JSON ignores presentation.** `--color`, `NO_COLOR` and whether stdout is a terminal change
   human output only. `--json` output is the same bytes either way. Human rendering lives in
   `src/ui.rs` and in the `*_human` functions.

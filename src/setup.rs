@@ -159,23 +159,22 @@ pub fn setup(write: bool, json: bool, p: Paint) -> Result<(), Error> {
     }
     let block = block();
     let text = zshrc_text.unwrap_or_default();
-    let (state, new_text) = match find_loader(&text) {
+    // The edit is the text that replaces .zshrc from a byte offset to its end.
+    let (state, edit) = match find_loader(&text) {
         Some(l) if !write || !l.managed || text[l.span.clone()] == block => (LoaderState::Present, None),
         None if !write => (LoaderState::Missing, None),
-        Some(l) => {
-            (LoaderState::Updated, Some(format!("{}{block}{}", &text[..l.span.start], &text[l.span.end..])))
-        }
+        Some(l) => (LoaderState::Updated, Some((l.span.start, format!("{block}{}", &text[l.span.end..])))),
         None => {
             let sep = match text.as_str() {
                 "" => "",
                 t if t.ends_with('\n') => "\n",
                 _ => "\n\n",
             };
-            (LoaderState::Added, Some(format!("{text}{sep}{block}")))
+            (LoaderState::Added, Some((text.len(), format!("{sep}{block}"))))
         }
     };
-    if let Some(new_text) = new_text {
-        config::write_atomic(&zshrc, new_text.as_bytes(), true).map_err(io_err(&zshrc))?;
+    if let Some((at, tail)) = edit {
+        edit_in_place(&zshrc, at, tail.as_bytes()).map_err(io_err(&zshrc))?;
     }
 
     if json {
@@ -233,6 +232,18 @@ pub fn setup(write: bool, json: bool, p: Paint) -> Result<(), Error> {
     }
     crate::write_stdout(&out);
     Ok(())
+}
+
+/// Replace the bytes of `path` from offset `at` on with `tail`. The file is changed in place, not
+/// replaced, so its mode, owner, hard links and symlinks stay as they are.
+fn edit_in_place(path: &Path, at: usize, tail: &[u8]) -> io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut file =
+        fs::OpenOptions::new().write(true).create(true).truncate(false).open(config::write_target(path)?)?;
+    file.seek(SeekFrom::Start(at as u64))?;
+    file.write_all(tail)?;
+    file.set_len((at + tail.len()) as u64)?;
+    file.sync_all()
 }
 
 #[derive(Serialize)]
