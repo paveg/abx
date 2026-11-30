@@ -149,6 +149,38 @@ fn edits_keep_comments_and_formatting() {
 }
 
 #[test]
+fn rm_keeps_the_comments_above_the_removed_abbreviation() {
+    let env = Env::new();
+    env.json(&["setup"], 0);
+    let header = env.read_config();
+    env.json(&["add", "gs", "git status"], 0);
+    env.json(&["rm", "gs"], 0);
+    assert_eq!(env.read_config(), header, "setup's commented examples must survive add then rm");
+
+    env.json(&["add", "a", "x"], 0);
+    env.json(&["add", "b", "y"], 0);
+    env.json(&["rm", "a"], 0);
+    let edited = env.read_config();
+    assert!(edited.starts_with(&header), "{edited}");
+    assert_eq!(
+        env.json(&["ls"], 0)["abbreviations"],
+        json!([{"key": "b", "scope": "command", "expand": "y"}])
+    );
+
+    let options = "[options]\nhighlight_pending = true\n# note at end\n";
+    env.write_config(options);
+    env.json(&["add", "a", "x"], 0);
+    env.json(&["rm", "a"], 0);
+    assert_eq!(env.read_config(), options);
+
+    let sections = "# git\n[[abbr]]\nkey = \"gs\"\nexpand = \"git status\"\n\n[[abbr]]\nkey = \"gd\"\nexpand = \"git diff\"\n\n[options]\nhighlight_pending = true\n";
+    env.write_config(sections);
+    env.json(&["rm", "gs"], 0);
+    env.json(&["rm", "gd"], 0);
+    assert_eq!(env.read_config(), "# git\n\n[options]\nhighlight_pending = true\n");
+}
+
+#[test]
 fn ls_orders_command_scope_first_then_by_key() {
     let env = Env::new();
     for (k, e, g) in

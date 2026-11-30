@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_spanned::Spanned;
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
+use toml_edit::{ArrayOfTables, DocumentMut, Item, RawString, Table, value};
 
 use crate::abbr::{AbbrSet, Expansion, Key, Scope};
 use crate::error::{Conflict, Error, Snippet};
@@ -293,7 +293,13 @@ impl Config {
         }
         let tables = self.tables()?;
         let i = position(tables, scope, key).expect("parsed config and document agree");
-        tables.remove(i);
+        let removed = tables.remove(i);
+        // toml_edit keeps the comments above a table in the table's decor. They can be the file's
+        // header or a section heading, so they stay, above whatever followed the table.
+        let comments = removed.decor().prefix().and_then(RawString::as_str).filter(|c| !c.trim().is_empty());
+        if let (Some(comments), Some(at)) = (comments, removed.position()) {
+            keep_comments(self.document()?, at, comments);
+        }
         self.abbrs.remove(scope, key);
         Ok(Change::Removed)
     }
@@ -329,6 +335,58 @@ impl Config {
                 message: "abx can only edit abbreviations written as [[abbr]] tables".to_owned(),
             })
     }
+}
+
+/// Put `comments`, the text above a removed table at position `at`, in front of the table that
+/// followed it, or at the end of the file when none did.
+fn keep_comments(doc: &mut DocumentMut, at: isize, comments: &str) {
+    let comments = comments.trim_end();
+    match next_table(doc, at) {
+        Some(next) => {
+            // The comments, a blank line, then the next table's own comments and header.
+            let rest = next.decor().prefix().and_then(RawString::as_str).unwrap_or_default();
+            let prefix = format!("{comments}\n\n{}", skip_blank_lines(rest));
+            next.decor_mut().set_prefix(prefix);
+        }
+        None => {
+            let trailing = match skip_blank_lines(doc.trailing().as_str().unwrap_or_default()) {
+                "" => format!("{comments}\n"),
+                rest => format!("{comments}\n\n{rest}"),
+            };
+            doc.set_trailing(trailing);
+        }
+    }
+}
+
+/// The first table toml_edit renders after position `at`. A table added since parsing has no
+/// position and renders after the one before it, as `DocumentMut`'s `Display` orders them.
+fn next_table(doc: &mut DocumentMut, at: isize) -> Option<&mut Table> {
+    let mut last = 0;
+    let mut next: Option<(isize, &mut Table)> = None;
+    for (_, item) in doc.as_table_mut().iter_mut() {
+        let tables: Vec<&mut Table> = match item {
+            Item::Table(t) => vec![t],
+            Item::ArrayOfTables(a) => a.iter_mut().collect(),
+            _ => Vec::new(),
+        };
+        for t in tables.into_iter().filter(|t| !t.is_dotted() && !t.is_implicit()) {
+            let pos = t.position().unwrap_or(last);
+            last = pos;
+            if pos > at && next.as_ref().is_none_or(|(best, _)| pos < *best) {
+                next = Some((pos, t));
+            }
+        }
+    }
+    next.map(|(_, t)| t)
+}
+
+fn skip_blank_lines(mut s: &str) -> &str {
+    while let Some((line, rest)) = s.split_once('\n')
+        && line.trim().is_empty()
+    {
+        s = rest;
+    }
+    if s.trim().is_empty() { "" } else { s }
 }
 
 fn position(tables: &ArrayOfTables, scope: Scope, key: &Key) -> Option<usize> {
