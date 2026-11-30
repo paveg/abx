@@ -1,0 +1,18 @@
+name: Release tools
+description: >-
+  Install what .goreleaser.yaml needs, at the versions tested together. GoReleaser adds the rustup
+  targets itself.
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: mlugg/setup-zig@v2
+      with:
+        version: 0.15.2
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-zigbuild@0.24.1
+    - uses: goreleaser/goreleaser-action@v6
+      with:
+        version: v2.20.3
+        install-only: true

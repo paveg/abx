@@ -1,0 +1,70 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# Needs cargo, rustup, zig and cargo-zigbuild on PATH. abx --version reads the version from
+# Cargo.toml, so .github/workflows/release.yml stops a tag that differs from it.
+version: 2
+
+project_name: abx
+
+builds:
+  - builder: rust
+    targets:
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-musl
+      - x86_64-apple-darwin
+      - aarch64-apple-darwin
+    flags:
+      - --release
+      - --locked
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - formats: [tar.gz]
+    builds_info: &file_info
+      owner: root
+      group: root
+      mtime: "{{ .CommitDate }}"
+    files:
+      - src: LICENSE
+        info: *file_info
+      - src: README.md
+        info: *file_info
+      - src: abx.plugin.zsh
+        info: *file_info
+
+changelog:
+  use: git
+  sort: asc
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\(.+\))??!?:.+$'
+      order: 0
+    - title: Bug fixes
+      regexp: '^.*?fix(\(.+\))??!?:.+$'
+      order: 1
+    - title: Performance
+      regexp: '^.*?perf(\(.+\))??!?:.+$'
+      order: 2
+    - title: Other changes
+      order: 999
+  filters:
+    exclude:
+      - '^.*?(chore|ci|docs|style|test)(\(.+\))??!?:.+$'
+
+homebrew_casks:
+  - repository:
+      owner: paveg
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    homepage: https://github.com/paveg/abx
+    description: Fish-style abbreviation expansion for zsh
+    # A prerelease tag such as v0.2.0-rc.1 does not update the tap.
+    skip_upload: auto
+    # The binary is not signed or notarized, so Gatekeeper would refuse to run it.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/abx"]
+          end
+    caveats: |
+      Run `abx setup --write` to create the config and load abx from your .zshrc.
