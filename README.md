@@ -279,6 +279,13 @@ Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
   cache or run `abx init zsh --output` on it.
 - Live reload compares file times. On a file system with one-second timestamps, an edit in the
   same second as the cache write waits for the next edit.
+- The `precmd` hook rebuilds the cache with the `abx` that built it, and only when that file is
+  newer than the cache or gone. A release archive unpacked over `abx` keeps the release's older
+  mtime, so the cache keeps the previous version's script until the next config edit. After
+  `nix profile upgrade`, the previous `abx` stays in the Nix store, where every file has the same
+  mtime, so even a config edit rebuilds with it until garbage collection removes it. In either
+  case, run `abx init zsh --output "${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh"`. A Homebrew
+  upgrade removes the previous version, so the next prompt rebuilds the cache.
 - `abx add` and `abx rm` edit only `[[abbr]]` tables. They read an `abbr = [...]` inline array
   but do not edit it.
 
