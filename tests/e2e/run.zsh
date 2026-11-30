@@ -16,6 +16,7 @@ if [[ ! -x ${ABX_BIN-} ]]; then
   exit 1
 fi
 ABX_BIN=${ABX_BIN:A}
+repo=${0:A:h:h:h}
 T=$(mktemp -d "${TMPDIR:-/tmp}/abx-e2e.XXXXXX") || exit 1
 T=${T:A}
 trap 'zpty -d abx 2>/dev/null; rm -rf -- $T' EXIT
@@ -288,5 +289,36 @@ t_result 'the next prompt rebuilds a cache whose abx is gone' $rebuilt \
   "got: ${(M)${(f)mapfile[$cache]}:#*_abx_bin=*}"
 
 zpty -d abx
+
+# abx.plugin.zsh, sourced by `zsh -f` with only the PATH given. $2 is the plugin file. The shell
+# prints 1 when the abx functions exist, then the abx it found.
+t_plugin() {
+  PATH=$1 XDG_CACHE_HOME=$T/plugin-cache ${commands[zsh]:-zsh} -fc \
+    'source $0; print -rn -- ${+functions[_abx_expand]} ${commands[abx]-}' $2 >| $T/plugin.out 2>| $T/plugin.err
+  t_plugin_status=$?
+  t_plugin_desc="status $t_plugin_status, stdout ${(qqqq)mapfile[$T/plugin.out]}, stderr ${(qqqq)mapfile[$T/plugin.err]}"
+}
+mkdir -p $T/nobin $T/archive $T/fakebin || exit 1
+
+t_plugin $T/nobin $repo/abx.plugin.zsh
+integer ok=0
+err=$mapfile[$T/plugin.err]
+[[ $t_plugin_status == 0 && $mapfile[$T/plugin.out] == 0 && $err == 'abx: '*$'\n' && $err != *$'\n'?* ]] && ok=1
+t_result 'the plugin without abx prints one line to stderr and loads nothing' $ok $t_plugin_desc
+
+cp -- $repo/abx.plugin.zsh $ABX_BIN $T/archive/ || exit 1
+t_plugin $T/nobin $T/archive/abx.plugin.zsh
+ok=0
+[[ $t_plugin_status == 0 && $mapfile[$T/plugin.out] == "1 $T/archive/abx" && -z $mapfile[$T/plugin.err] &&
+  -r $T/plugin-cache/abx/init.zsh ]] && ok=1
+t_result 'the plugin uses the abx next to it, as a release archive unpacks it' $ok $t_plugin_desc
+
+# The test above built the cache, so loading must not run abx. This abx leaves a file if it runs.
+print -r -- $'#!/bin/sh\n: >"$0.ran"\nexit 1' >| $T/fakebin/abx && chmod +x $T/fakebin/abx || exit 1
+t_plugin $T/fakebin $repo/abx.plugin.zsh
+ok=0
+[[ $t_plugin_status == 0 && $mapfile[$T/plugin.out] == "1 $T/fakebin/abx" && ! -e $T/fakebin/abx.ran ]] && ok=1
+t_result 'the plugin runs no abx when the cache is fresh' $ok $t_plugin_desc
+
 print -r -- "1..$total"
 exit $(( fails > 0 ))

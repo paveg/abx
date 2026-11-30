@@ -432,6 +432,14 @@ fn init_stdout_and_loader() {
 }
 
 #[test]
+fn the_plugin_ends_with_the_loader() {
+    let env = Env::new();
+    let loader = String::from_utf8(env.run(&["init", "zsh", "--print-loader"]).stdout).unwrap();
+    let plugin = include_str!("../abx.plugin.zsh");
+    assert!(plugin.ends_with(&loader), "abx.plugin.zsh must end with this loader:\n{loader}");
+}
+
+#[test]
 fn config_path_falls_back_to_xdg_then_home() {
     let env = Env::new();
     let xdg = env.dir.path().join("xdg");
