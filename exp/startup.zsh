@@ -2,6 +2,7 @@
 # Experiment: which part of the generated script costs startup time.
 # usage: zsh -f exp/startup.zsh NEW_ABX OLD_ABX
 emulate -R zsh
+zmodload zsh/mathfunc
 zmodload zsh/datetime
 NEW=$1 OLD=$2
 T=$(mktemp -d) ; export HOME=$T XDG_CACHE_HOME=$T/cache ABX_CONFIG=$T/config.toml
@@ -25,7 +26,7 @@ for (( r = 1; r <= 31; r++ )); do
   for v in $variants; do
     float t0=$EPOCHREALTIME
     ZDOTDIR=$T/d-$v zsh -d -i -c exit </dev/null >/dev/null 2>&1
-    samples[$v]+=" $(( int((EPOCHREALTIME - t0) * 1e6) ))"
+    integer us=$(( (EPOCHREALTIME - t0) * 1000000 )); samples[$v]+=" $us"
   done
 done
 for v in $variants; do
