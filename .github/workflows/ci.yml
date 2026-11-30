@@ -109,6 +109,8 @@ jobs:
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
       - run: nix build -L
       - run: nix flake check -L
+      # Evaluates every system's outputs, so evaluation must not build anything.
+      - run: nix flake check --all-systems --no-build
 
   ci-passed:
     if: always()

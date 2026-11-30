@@ -40,7 +40,13 @@
         # zsh-syntax-highlighting, and the generated config passes abx check.
         home-manager =
           let
-            home = import "${pkgs.home-manager.src}/modules" {
+            # Fetched while evaluating. Importing from pkgs.home-manager.src would build it during
+            # evaluation, which fails for every system but the one that runs the check.
+            source = builtins.fetchTarball {
+              inherit (pkgs.home-manager.src) url;
+              sha256 = pkgs.home-manager.src.outputHash;
+            };
+            home = import "${source}/modules" {
               inherit pkgs;
               configuration = {
                 imports = [ self.homeModules.default ];

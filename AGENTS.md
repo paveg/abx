@@ -49,6 +49,7 @@ ABX_REQUIRE_ZSH=1 cargo test      # make a missing zsh a failure, as CI does
 cargo build --release
 zsh -f bench/bench.zsh target/release/abx
 nix flake check                   # the package with its tests, and the home-manager module
+nix flake check --all-systems --no-build   # every system's outputs evaluate without a build
 goreleaser release --snapshot --clean   # needs zig and cargo-zigbuild; writes dist/
 ```
 
@@ -96,7 +97,7 @@ non-prerelease release, checks it with `gh attestation verify` against this repo
 
 Every action is pinned to a commit SHA with its version in a comment; Dependabot updates both.
 Every PR runs `goreleaser check`, a snapshot build, the snapshot's arm64 binary on macOS, and
-`nix flake check`.
+`nix flake check`, once with builds and once for all systems without.
 
 ## Config schema
 
