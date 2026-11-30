@@ -32,8 +32,9 @@ struct Cli {
     /// Print one JSON document on stdout, errors included
     #[arg(long, global = true)]
     json: bool,
-    /// Color human output: auto (on a terminal, unless NO_COLOR is set), always or never
-    #[arg(long, global = true, value_name = "WHEN", default_value = "auto")]
+    /// Color human output: auto (on a terminal, unless NO_COLOR is set), always or never. Goes
+    /// before the command
+    #[arg(long, value_name = "WHEN", default_value = "auto")]
     color: ui::ColorChoice,
     #[command(subcommand)]
     command: Option<Cmd>,
@@ -162,10 +163,19 @@ fn main() -> ExitCode {
 }
 
 /// Help and version print and exit 0. Anything else is a usage error, exit 2.
-fn usage_error(e: clap::Error, json: bool) -> ExitCode {
+fn usage_error(mut e: clap::Error, json: bool) -> ExitCode {
     if !e.use_stderr() {
         let _ = e.print();
         return ExitCode::SUCCESS;
+    }
+    // --color is not global, so `abx add ll --color` adds an expansion. Placed after another
+    // command, it gets a tip instead.
+    use clap::error::{ContextKind, ContextValue};
+    if let Some(ContextValue::String(arg)) = e.get(ContextKind::InvalidArg)
+        && arg.starts_with("--color")
+    {
+        let tip = "put --color before the command, as in `abx --color always ls`";
+        e.insert(ContextKind::Suggested, ContextValue::StyledStrs(vec![tip.into()]));
     }
     if json {
         let message = e.render().to_string();

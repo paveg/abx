@@ -251,6 +251,24 @@ fn invalid_input_is_exit_1_and_usage_errors_are_exit_2() {
 }
 
 #[test]
+fn an_expansion_may_look_like_the_color_flag() {
+    let env = Env::new();
+    env.json(&["add", "--global", "C", "--color=always"], 0);
+    env.json(&["add", "ll", "--color"], 0);
+    assert_eq!(
+        env.json(&["ls"], 0)["abbreviations"],
+        json!([
+            {"key": "ll", "scope": "command", "expand": "--color"},
+            {"key": "C", "scope": "global", "expand": "--color=always"}
+        ])
+    );
+    let (out, _) = env.human(&["--color", "always", "ls"], 0);
+    assert!(out.contains('\x1b'), "--color still works before the command: {out:?}");
+    let (_, err) = env.human(&["ls", "--color", "always"], 2);
+    assert!(err.contains("tip: put --color before the command"), "{err}");
+}
+
+#[test]
 fn check_warns_about_shadowed_commands_and_cross_scope_duplicates() {
     let env = Env::new();
     let bin = env.dir.path().join("bin");

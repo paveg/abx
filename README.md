@@ -175,7 +175,7 @@ because plain `alias` output does not mark global aliases. Suffix aliases are sk
 | Flag | Effect |
 | --- | --- |
 | `--json` | Print one JSON document on stdout. [AGENTS.md](AGENTS.md) documents each one. |
-| `--color auto\|always\|never` | Color human output. `auto` colors a terminal unless `NO_COLOR` is set. |
+| `--color auto\|always\|never` | Color human output. `auto` colors a terminal unless `NO_COLOR` is set. Put it before the command, as in `abx --color always ls`, so that `abx add ll --color` adds an expansion. |
 
 The exit code is 0 on success, 1 for a user or config error or a failed `doctor` check, and 2 for
 a usage error. A config error names the file, line and column and shows the line. Where abx knows
