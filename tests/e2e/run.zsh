@@ -261,6 +261,22 @@ integer shell_ok=0 all_ok=0
 t_result 'doctor sees abx loaded in the shell' $shell_ok "got: $doctor"
 t_result 'doctor passes every check in a shell set up by abx setup' $all_ok "got: $doctor"
 
+# An upgrade that deletes the abx which built the cache: the next prompt rebuilds the cache with
+# the abx on PATH. First another copy builds it, and the shell reloads it at the next prompt.
+cache=$XDG_CACHE_HOME/abx/init.zsh
+cp -- $ABX_BIN $T/abx-old && $T/abx-old init zsh --output $cache || exit 1
+t_type 'true'$'\r'
+t_expect 'a command runs after another abx rebuilt the cache' 'true'
+t_ready
+rm -f -- $T/abx-old
+t_type 'true'$'\r'
+t_expect 'a command runs after the abx that built the cache is gone' 'true'
+t_ready
+integer rebuilt=0
+[[ $mapfile[$cache] == *" _abx_bin=${(qq)ABX_BIN}"* ]] && rebuilt=1
+t_result 'the next prompt rebuilds a cache whose abx is gone' $rebuilt \
+  "got: ${(M)${(f)mapfile[$cache]}:#*_abx_bin=*}"
+
 zpty -d abx
 print -r -- "1..$total"
 exit $(( fails > 0 ))

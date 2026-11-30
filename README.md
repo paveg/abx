@@ -193,8 +193,9 @@ that expand them.
 - **Startup.** The loader sources a cached script of about 9 KB for 100 abbreviations and copies
   the main keymap. It runs `abx` only when the cache does not exist.
 - **Reload.** Before each prompt, a `precmd` hook compares file times with the zsh `-nt` test.
-  When the config or the `abx` binary is newer than the cache, the hook runs `abx` once to
-  rebuild the cache. Every open shell then sources the new cache at its next prompt.
+  When the config or the `abx` binary is newer than the cache, or an upgrade has deleted the
+  `abx` that built it, the hook runs `abx` once to rebuild the cache. Every open shell then
+  sources the new cache at its next prompt.
 
 | Key | Effect |
 | --- | --- |

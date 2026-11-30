@@ -235,6 +235,62 @@ impl Check {
     }
 }
 
+/// The cache check, and the generation of the cache when it could be read. The cache is judged
+/// against the abx binary it records, which its precmd hook runs, not the abx running doctor.
+fn check_cache(config: &Config, cache: &Path) -> (Check, Option<String>) {
+    let rebuild = format!("abx init zsh --output {}", zsh::word(&cache.to_string_lossy()));
+    let script = match read_optional(cache) {
+        Ok(Some(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+        Ok(None) => {
+            let hint = format!("start a new zsh that loads abx, or run `{rebuild}`");
+            return (
+                Check::new("cache", Status::Fail, format!("no cache at {}", cache.display()), Some(hint)),
+                None,
+            );
+        }
+        Err(e) => {
+            let message = format!("cannot read {}: {e}", cache.display());
+            return (Check::new("cache", Status::Fail, message, None), None);
+        }
+    };
+    let have = zsh::generation(&script).unwrap_or_default().to_owned();
+    let bin = zsh::recorded_bin(&script).unwrap_or_else(crate::current_bin);
+    let this = env!("CARGO_PKG_VERSION");
+    let check = match zsh::built_by(&script) {
+        // Another version writes another script, so only it can tell whether the cache is current.
+        Some(version) if version != this && bin.exists() => {
+            let message = format!("{} was built by abx {version}, and this is abx {this}", cache.display());
+            let hint = format!("run `{} doctor` to check it", zsh::word(&bin.to_string_lossy()));
+            Check::new("cache", Status::Skip, message, Some(hint))
+        }
+        _ => {
+            let sync = zsh::Sync { config: &config.path, cache, bin: &bin };
+            let want = zsh::script(&config.abbrs, &config.options, Some(&sync));
+            if zsh::generation(&want) == Some(have.as_str()) {
+                Check::new("cache", Status::Pass, format!("{} matches the config", cache.display()), None)
+            } else {
+                let hint = if hook_rebuilds(&config.path, cache, &bin) {
+                    format!(
+                        "a shell that loads abx rebuilds it at the next prompt; to rebuild it now, run `{rebuild}`"
+                    )
+                } else {
+                    format!("run `{rebuild}`")
+                };
+                Check::new("cache", Status::Fail, format!("{} is out of date", cache.display()), Some(hint))
+            }
+        }
+    };
+    (check, Some(have))
+}
+
+/// Whether the precmd hook rebuilds the cache at the next prompt: the config is newer than the
+/// cache, or the binary is not older or is gone. The same test as `_abx_sync` in `zsh.rs`.
+fn hook_rebuilds(config: &Path, cache: &Path, bin: &Path) -> bool {
+    let mtime = |path: &Path| fs::metadata(path).and_then(|m| m.modified()).ok();
+    let Some(cache) = mtime(cache) else { return true };
+    mtime(config).is_some_and(|c| c > cache) || mtime(bin).is_none_or(|b| b >= cache)
+}
+
 /// Run every check and print one line each. Exit status 1 when any check fails. A file that
 /// cannot be read fails its check; the other checks still run.
 pub fn doctor(json: bool, p: Paint) -> ExitCode {
@@ -279,34 +335,9 @@ pub fn doctor(json: bool, p: Paint) -> ExitCode {
             None
         }
         (Some(c), Some(cache)) => {
-            let bin = crate::current_bin();
-            let sync = zsh::Sync { config: &c.path, cache: &cache, bin: &bin };
-            let want = zsh::script(&c.abbrs, &c.options, Some(&sync));
-            let want = zsh::generation(&want).unwrap_or_default().to_owned();
-            let rebuild = format!("abx init zsh --output {}", zsh::word(&cache.to_string_lossy()));
-            let have = read_optional(&cache).map(|bytes| {
-                bytes.map(|b| zsh::generation(&String::from_utf8_lossy(&b)).unwrap_or_default().to_owned())
-            });
-            let (status, message, hint) = match &have {
-                Err(e) => (Status::Fail, format!("cannot read {}: {e}", cache.display()), None),
-                Ok(None) => (
-                    Status::Fail,
-                    format!("no cache at {}", cache.display()),
-                    Some(format!("start a new zsh that loads abx, or run `{rebuild}`")),
-                ),
-                Ok(Some(have)) if *have == want => {
-                    (Status::Pass, format!("{} matches the config", cache.display()), None)
-                }
-                Ok(Some(_)) => (
-                    Status::Fail,
-                    format!("{} is out of date", cache.display()),
-                    Some(format!(
-                        "a shell that loads abx rebuilds it at the next prompt; to rebuild it now, run `{rebuild}`"
-                    )),
-                ),
-            };
-            checks.push(Check::new("cache", status, message, hint));
-            have.ok().flatten()
+            let (check, generation) = check_cache(c, &cache);
+            checks.push(check);
+            generation
         }
     };
 
