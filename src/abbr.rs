@@ -1,5 +1,6 @@
 //! Domain types. Everything past the config and CLI boundary works with these.
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -53,6 +54,13 @@ impl Key {
     }
 
     pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Lets maps keyed by `Key` be searched with a plain `&str`. `Key` orders like its string.
+impl Borrow<str> for Key {
+    fn borrow(&self) -> &str {
         &self.0
     }
 }
