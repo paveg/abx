@@ -24,7 +24,17 @@ impl Env {
     fn cmd(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_abx"));
         cmd.args(args).env("ABX_CONFIG", self.config()).env("HOME", self.dir.path());
-        cmd.env_remove("XDG_CONFIG_HOME").env_remove("NO_COLOR");
+        // Nothing from the shell running the tests: abx loaded there exports _abx_gen.
+        for var in [
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "ZDOTDIR",
+            "ABBR_USER_ABBREVIATIONS_FILE",
+            "_abx_gen",
+            "NO_COLOR",
+        ] {
+            cmd.env_remove(var);
+        }
         cmd
     }
 
@@ -464,9 +474,195 @@ fn color_always_paints_errors_with_a_caret_and_a_hint() {
 fn json_output_ignores_color() {
     let env = Env::new();
     add_samples(&env);
-    for args in [&["ls"][..], &["add", "gs", "git switch"], &["expand", "gs"]] {
+    for args in [&["ls"][..], &["add", "gs", "git switch"], &["expand", "gs"], &["doctor"]] {
         let plain = env.run(&[&["--json"], args].concat());
         let colored = env.run(&[&["--json", "--color", "always"], args].concat());
         assert_eq!((plain.stdout, plain.stderr), (colored.stdout, colored.stderr), "{args:?}");
     }
+}
+
+#[test]
+fn bare_abx_prints_a_guide() {
+    let env = Env::new();
+    let (out, _) = env.human(&[], 0);
+    for cmd in ["abx setup", "abx add gs 'git status'", "abx ls", "abx doctor"] {
+        assert!(out.contains(cmd), "{cmd}: {out}");
+    }
+    assert_eq!(env.json(&[], 2)["error"]["code"], "usage");
+}
+
+/// The marker block `abx setup --write` adds: the loader between two marker lines.
+fn block(env: &Env) -> String {
+    let loader = String::from_utf8(env.run(&["init", "zsh", "--print-loader"]).stdout).unwrap();
+    format!("# >>> abx >>>\n{loader}# <<< abx <<<\n")
+}
+
+#[test]
+fn setup_creates_a_commented_config_once() {
+    let env = Env::new();
+    let r = env.json(&["setup"], 0);
+    assert_eq!(r["config"], json!({"path": env.config(), "change": "created"}));
+    let created = env.read_config();
+    assert!(created.contains("# [[abbr]]"), "{created}");
+    assert_eq!(env.json(&["ls"], 0)["abbreviations"], json!([]));
+    env.json(&["add", "gs", "git status"], 0);
+    let edited = env.read_config();
+    assert!(edited.starts_with(&created), "the first table goes after the examples: {edited}");
+    assert_eq!(env.json(&["setup"], 0)["config"]["change"], "unchanged");
+    assert_eq!(env.read_config(), edited);
+}
+
+#[test]
+fn setup_prints_the_loader_and_writes_it_only_with_write() {
+    let env = Env::new();
+    let zdotdir = env.dir.path().join("zdot");
+    let zshrc = zdotdir.join(".zshrc");
+    let setup = |args: &[&str]| {
+        let out = env.cmd(&[&["--json", "setup"], args].concat()).env("ZDOTDIR", &zdotdir).output().unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let r = setup(&[]);
+    assert_eq!(r["zshrc"], json!({"path": zshrc, "loader": "missing"}));
+    assert_eq!(r["block"], block(&env));
+    assert!(!zshrc.exists(), "setup without --write must not touch .zshrc");
+
+    fs::create_dir_all(&zdotdir).unwrap();
+    fs::write(&zshrc, "bindkey -e").unwrap();
+    assert_eq!(setup(&["--write"])["zshrc"]["loader"], "added");
+    let written = fs::read_to_string(&zshrc).unwrap();
+    assert_eq!(written, format!("bindkey -e\n\n{}", block(&env)));
+    assert_eq!(setup(&["--write"])["zshrc"]["loader"], "present");
+    assert_eq!(fs::read_to_string(&zshrc).unwrap(), written, "a second run changes nothing");
+    assert!(!env.dir.path().join(".zshrc").exists(), "ZDOTDIR wins over HOME");
+
+    let old = "# >>> abx >>>\nsource old\n# <<< abx <<<\n";
+    fs::write(&zshrc, format!("a\n{old}b\n")).unwrap();
+    assert_eq!(setup(&[])["zshrc"]["loader"], "present", "an older block still loads abx");
+    assert_eq!(fs::read_to_string(&zshrc).unwrap(), format!("a\n{old}b\n"));
+    assert_eq!(setup(&["--write"])["zshrc"]["loader"], "updated");
+    assert_eq!(fs::read_to_string(&zshrc).unwrap(), format!("a\n{}b\n", block(&env)));
+
+    fs::write(&zshrc, "eval \"$(abx init zsh)\"\n").unwrap();
+    assert_eq!(setup(&["--write"])["zshrc"]["loader"], "present");
+    assert_eq!(fs::read_to_string(&zshrc).unwrap(), "eval \"$(abx init zsh)\"\n");
+}
+
+#[test]
+fn setup_counts_what_a_zsh_abbr_import_would_do() {
+    let env = Env::new();
+    env.json(&["add", "gs", "git status"], 0);
+    env.json(&["add", "gd", "git diff"], 0);
+    let before = env.read_config();
+    let file = env.dir.path().join(".config/zsh-abbr/user-abbreviations");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "abbr gs='git status'\nabbr gd='git diff --stat'\nabbr ll='ls -l'\nabbr ll='ls -la'\n")
+        .unwrap();
+    let r = env.json(&["setup"], 0);
+    assert_eq!(r["zsh_abbr"], json!({"path": file, "abbreviations": 3, "new": 1, "conflicts": 1}));
+    assert_eq!(env.read_config(), before, "counting must not import");
+    let (out, _) = env.human(&["setup"], 0);
+    assert!(out.contains(&format!("abx import zsh-abbr {}", file.display())), "{out}");
+
+    let other = env.dir.path().join("abbrs");
+    fs::write(&other, "abbr -x a=b\n").unwrap();
+    let out = env.cmd(&["--json", "setup"]).env("ABBR_USER_ABBREVIATIONS_FILE", &other).output().unwrap();
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["zsh_abbr"]["path"], json!(other));
+    assert_eq!(r["zsh_abbr"]["error"]["code"], "import_syntax");
+}
+
+/// Run doctor with a PATH that hides no command, and `_abx_gen` set when given.
+fn doctor(env: &Env, generation: Option<&str>, code: i32) -> Value {
+    let mut cmd = env.cmd(&["--json", "doctor"]);
+    cmd.env("PATH", env.dir.path().join("no-bin"));
+    if let Some(g) = generation {
+        cmd.env("_abx_gen", g);
+    }
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(code), "{}", String::from_utf8_lossy(&out.stdout));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn statuses(report: &Value) -> Vec<(String, String)> {
+    report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["name"].as_str().unwrap().to_owned(), c["status"].as_str().unwrap().to_owned()))
+        .collect()
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect()
+}
+
+#[test]
+fn doctor_fails_until_abx_is_set_up() {
+    let env = Env::new();
+    let r = doctor(&env, None, 1);
+    assert_eq!(r["ok"], false);
+    assert_eq!(
+        statuses(&r),
+        pairs(&[
+            ("config", "warn"),
+            ("cache", "fail"),
+            ("zshrc", "fail"),
+            ("shell", "fail"),
+            ("commands", "pass"),
+            ("scopes", "pass")
+        ])
+    );
+    assert!(r["checks"][2]["hint"].as_str().unwrap().contains("abx setup --write"));
+}
+
+#[test]
+fn doctor_passes_once_set_up_and_loaded() {
+    let env = Env::new();
+    env.json(&["setup", "--write"], 0);
+    env.json(&["add", "gs", "git status"], 0);
+    let cache = env.dir.path().join(".cache/abx/init.zsh");
+    let generation = env.json(&["init", "zsh", "--output", cache.to_str().unwrap()], 0)["generation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = doctor(&env, Some(&generation), 0);
+    assert_eq!(r["ok"], true);
+    assert!(statuses(&r).iter().all(|(_, s)| s == "pass"), "{r}");
+    assert_eq!(statuses(&r).last().unwrap().0, "bindings");
+
+    let (out, _) = env.human(&["doctor"], 1);
+    assert!(
+        out.contains("✗ abx is not loaded in this shell\n  hint: open a new zsh with `exec zsh`\n"),
+        "{out}"
+    );
+
+    env.json(&["add", "gd", "git diff"], 0);
+    let r = doctor(&env, Some(&generation), 1);
+    assert_eq!(statuses(&r)[1], ("cache".to_owned(), "fail".to_owned()));
+    assert!(r["checks"][1]["message"].as_str().unwrap().ends_with("is out of date"));
+    env.json(&["init", "zsh", "--output", cache.to_str().unwrap()], 0);
+    let r = doctor(&env, Some(&generation), 0);
+    assert_eq!(statuses(&r)[1..4], pairs(&[("cache", "pass"), ("zshrc", "pass"), ("shell", "warn")]));
+}
+
+#[test]
+fn doctor_reports_config_errors_and_late_key_bindings() {
+    let env = Env::new();
+    env.json(&["setup", "--write"], 0);
+    let zshrc = env.dir.path().join(".zshrc");
+    let mut text = fs::read_to_string(&zshrc).unwrap();
+    text.push_str("bindkey ' ' magic-space\n");
+    fs::write(&zshrc, &text).unwrap();
+    let r = doctor(&env, Some("0"), 1);
+    let bindings = r["checks"].as_array().unwrap().last().unwrap();
+    assert_eq!((bindings["name"].as_str(), bindings["status"].as_str()), (Some("bindings"), Some("warn")));
+    let line = text.lines().count();
+    assert_eq!(bindings["hint"], format!("move the abx loader below line {line}"));
+
+    env.write_config("[[abbr]]\nkey = \"g s\"\nexpand = \"x\"\n");
+    let r = doctor(&env, Some("0"), 1);
+    assert_eq!(statuses(&r)[..2], pairs(&[("config", "fail"), ("cache", "skip")]));
+    assert_eq!(r["checks"][0]["hint"], "try \"gs\" instead");
+    assert!(r["checks"][0]["message"].as_str().unwrap().contains(":2:7: key contains whitespace"));
 }

@@ -3,6 +3,7 @@ mod config;
 mod error;
 mod import;
 mod line;
+mod setup;
 mod ui;
 mod zsh;
 
@@ -11,7 +12,7 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use serde_json::json;
 
@@ -35,11 +36,19 @@ struct Cli {
     #[arg(long, global = true, value_name = "WHEN", default_value = "auto")]
     color: ui::ColorChoice,
     #[command(subcommand)]
-    command: Cmd,
+    command: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Create the config if missing, show the .zshrc loader, and offer to import from zsh-abbr
+    Setup {
+        /// Add the loader to ${ZDOTDIR:-$HOME}/.zshrc, or update the block an earlier run added
+        #[arg(long)]
+        write: bool,
+    },
+    /// Check the config, the cache, .zshrc and this shell; exit 1 if a check fails
+    Doctor,
     /// Print the zsh script, or write it to a cache file that reloads itself
     Init {
         shell: Shell,
@@ -130,7 +139,18 @@ fn main() -> ExitCode {
         Err(e) => return usage_error(e, json),
     };
     let stdout = Paint::new(cli.color, io::stdout().is_terminal());
-    run(cli.command, cli.json, stdout).map(|()| ExitCode::SUCCESS).unwrap_or_else(|e| {
+    let result = match cli.command {
+        None if cli.json => {
+            let e = Cli::command().error(clap::error::ErrorKind::MissingSubcommand, "a command is required");
+            return usage_error(e, true);
+        }
+        None => {
+            write_stdout(&ui::guide(stdout));
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(cmd) => run(cmd, cli.json, stdout),
+    };
+    result.unwrap_or_else(|e| {
         if cli.json {
             write_stdout(&to_json(&json!({"error": error_json(&e)})));
         } else {
@@ -235,8 +255,8 @@ fn parse_expansion(input: String) -> Result<Expansion, Error> {
     Expansion::parse(&input).map_err(|error| Error::InvalidExpansion { input, error })
 }
 
-fn run(cmd: Cmd, json: bool, p: Paint) -> Result<(), Error> {
-    match cmd {
+fn run(cmd: Cmd, json: bool, p: Paint) -> Result<ExitCode, Error> {
+    let done = match cmd {
         Cmd::Init { shell: Shell::Zsh, output, print_loader } => init(output, print_loader, json),
         Cmd::Add { key, expansion, global, force, dry_run } => {
             let key = parse_key(key)?;
@@ -316,7 +336,10 @@ fn run(cmd: Cmd, json: bool, p: Paint) -> Result<(), Error> {
             let input = read_input(file.as_deref())?;
             import(import::parse(format, &input)?, opts, json, p)
         }
-    }
+        Cmd::Setup { write } => setup::setup(write, json, p),
+        Cmd::Doctor => return setup::doctor(json, p),
+    };
+    done.map(|()| ExitCode::SUCCESS)
 }
 
 /// `abx ls` for people: a section per scope, keys in one column, the cursor marker colored.
@@ -345,6 +368,11 @@ fn ls_human(config: &Path, abbreviations: &[AbbrJson], p: Paint) -> String {
     out
 }
 
+/// The running binary, as the cache records it for the precmd hook.
+fn current_bin() -> PathBuf {
+    std::env::current_exe().and_then(std::fs::canonicalize).unwrap_or_else(|_| PathBuf::from("abx"))
+}
+
 fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), Error> {
     if print_loader {
         emit(json, &json!({"loader": zsh::LOADER}), || zsh::LOADER.to_owned());
@@ -361,8 +389,7 @@ fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), E
     // On a bad config, mark the old cache fresh so the precmd hook reports the error once and
     // keeps the last good abbreviations instead of rerunning abx before every prompt.
     let config = Config::load(config_path.clone()).inspect_err(|_| touch(&output))?;
-    let bin =
-        std::env::current_exe().and_then(std::fs::canonicalize).unwrap_or_else(|_| PathBuf::from("abx"));
+    let bin = current_bin();
     let sync = zsh::Sync { config: &config_path, cache: &output, bin: &bin };
     let script = zsh::script(&config.abbrs, &config.options, Some(&sync));
     config::write_atomic(&output, script.as_bytes(), false)

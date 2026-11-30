@@ -5,6 +5,7 @@ use std::fmt::{self, Write as _};
 use std::path::Path;
 
 use clap::ValueEnum;
+use serde::Serialize;
 
 use crate::error::{Error, Snippet};
 
@@ -50,10 +51,12 @@ impl Paint {
 }
 
 /// The outcome of one step or check, shown as a mark at the start of its line.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Status {
     Pass,
     Warn,
+    Fail,
     /// Nothing to do, or not checked.
     Skip,
 }
@@ -64,6 +67,7 @@ impl Status {
         let (mark, style) = match self {
             Status::Pass => ("✓", OK),
             Status::Warn => ("!", WARN),
+            Status::Fail => ("✗", ERROR),
             Status::Skip => ("·", DIM),
         };
         let mut out = format!("{} {text}\n", p.paint(style, mark));
@@ -142,4 +146,27 @@ fn snippet(out: &mut String, p: Paint, path: &Path, at: &Snippet, label: &str) {
         at.text.chars().take(at.column - 1).map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
     let marker = format!("{} {label}", "^".repeat(at.width));
     let _ = writeln!(out, "{pad} {bar} {indent}{}", p.paint(ERROR, marker.trim_end()));
+}
+
+/// What `abx` with no arguments prints.
+pub fn guide(p: Paint) -> String {
+    let steps = [
+        ("abx setup", "create a config and show the loader for your .zshrc"),
+        ("abx add gs 'git status'", "add an abbreviation"),
+        ("abx ls", "list your abbreviations"),
+    ];
+    let width = steps.iter().map(|(cmd, _)| cmd.len()).max().unwrap_or(0);
+    let mut out = String::from(
+        "abx expands abbreviations as you type in zsh. Type gs, press Space, and the line reads git status.\n\nGet started:\n",
+    );
+    for (cmd, what) in steps {
+        let _ = writeln!(out, "  {}{:pad$}  {what}", p.paint(BOLD, cmd), "", pad = width - cmd.len());
+    }
+    let _ = writeln!(
+        out,
+        "\n{} checks your setup. {} lists every command.",
+        p.paint(BOLD, "abx doctor"),
+        p.paint(BOLD, "abx --help")
+    );
+    out
 }

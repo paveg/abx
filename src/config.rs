@@ -245,6 +245,18 @@ impl Config {
             None => Change::Added,
         };
         let blank_file = self.src.trim().is_empty();
+        // toml_edit keeps comments after the last item as the document's trailing text and renders
+        // new tables before it. Before the first table, that text is the file's header, such as the
+        // commented examples `abx setup` writes, so it moves in front of the new table.
+        let doc = self.document()?;
+        let mut header = String::new();
+        if doc.get("abbr").is_none() && doc.trailing().as_str().is_some_and(|t| !t.trim().is_empty()) {
+            header = doc.trailing().as_str().unwrap_or_default().to_owned();
+            doc.set_trailing("");
+            if !header.ends_with('\n') {
+                header.push('\n');
+            }
+        }
         let tables = self.tables()?;
         let raw = expansion.to_raw();
         match position(tables, scope, &key) {
@@ -263,7 +275,9 @@ impl Config {
                 if scope == Scope::Global {
                     t["global"] = value(true);
                 }
-                if !(tables.is_empty() && blank_file) {
+                if !header.is_empty() {
+                    t.decor_mut().set_prefix(header + "\n");
+                } else if !(tables.is_empty() && blank_file) {
                     t.decor_mut().set_prefix("\n");
                 }
                 tables.push(t);
@@ -490,6 +504,16 @@ global = true
         assert!(out.starts_with("# my abbreviations\n[[abbr]]\nkey = \"gs\" # status\n"), "{out}");
         assert_eq!(parse_str(&out).unwrap(), c.abbrs);
         assert!(c.abbrs.get(Scope::Global, &key("G")).is_some());
+    }
+
+    #[test]
+    fn first_table_goes_after_a_comment_only_header() {
+        let header = "# examples\n# [[abbr]]\n# key = \"gs\"\n";
+        let mut c = config(header);
+        c.put(Scope::Command, key("gd"), Expansion::parse("git diff").unwrap(), false).unwrap();
+        c.put(Scope::Command, key("gp"), Expansion::parse("git push").unwrap(), false).unwrap();
+        let tables = "[[abbr]]\nkey = \"gd\"\nexpand = \"git diff\"\n\n[[abbr]]\nkey = \"gp\"\nexpand = \"git push\"\n";
+        assert_eq!(rendered(&c), format!("{header}\n{tables}"));
     }
 
     #[test]

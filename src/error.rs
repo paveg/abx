@@ -10,6 +10,7 @@ use crate::zsh;
 #[derive(Debug)]
 pub enum Error {
     NoConfigPath,
+    NoZshrcPath,
     Io {
         path: PathBuf,
         source: io::Error,
@@ -90,6 +91,7 @@ impl Error {
     pub fn code(&self) -> &'static str {
         match self {
             Error::NoConfigPath => "no_config_path",
+            Error::NoZshrcPath => "no_zshrc_path",
             Error::Io { .. } => "io",
             Error::ConfigSyntax { .. } => "config_syntax",
             Error::ConfigInvalid { .. } => "config_invalid",
@@ -141,6 +143,7 @@ impl Error {
             Error::NoConfigPath => {
                 "cannot locate the config file: set ABX_CONFIG, XDG_CONFIG_HOME or HOME".to_owned()
             }
+            Error::NoZshrcPath => "cannot locate .zshrc: set ZDOTDIR or HOME".to_owned(),
             Error::Io { source, .. } => source.to_string(),
             Error::ConfigSyntax { message, .. }
             | Error::ConfigInvalid { message, .. }

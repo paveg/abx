@@ -63,7 +63,10 @@ _t_redraw() {
 zle -N _t_redraw
 add-zle-hook-widget line-pre-redraw _t_redraw
 EOF
-  $ABX_BIN init zsh --print-loader
+} > $HOME/.zshrc
+# abx setup appends the loader in its marker block, as a user would add it.
+$ABX_BIN setup --write >/dev/null || { print -u2 -r -- "setup failed: abx setup --write"; exit 1; }
+{
   cat <<'EOF'
 typeset -gi _t_n=0 _t_inits=0
 _t_report() {
@@ -90,7 +93,7 @@ preexec() {
 }
 git() { :; }
 EOF
-} > $HOME/.zshrc
+} >> $HOME/.zshrc
 
 integer n=0 inits=0 fails=0 total=0
 
@@ -246,6 +249,17 @@ t_line 'highlight_pending skips a command abbreviation in argument position' 'ec
 t_line 'highlight_expanded marks the expansion' 'newkey ' 'new expansion ' 14 \
   '0 1 bold memo=t;0 13 standout memo=abx'
 t_line 'highlight_expanded clears at the next key' 'newkey x' 'new expansion x' 15 '0 1 bold memo=t'
+
+# abx doctor, run from the shell, sees the generation the script exports and finds every piece.
+t_type 'abx doctor --json >| $T/doctor.json'$'\r'
+t_expect 'doctor runs in a shell that loaded abx' 'abx doctor --json >| $T/doctor.json'
+t_ready
+doctor=${mapfile[$T/doctor.json]-}
+integer shell_ok=0 all_ok=0
+[[ $doctor =~ '"name": "shell",[[:space:]]+"status": "pass"' ]] && shell_ok=1
+[[ $doctor =~ '"ok": true' ]] && all_ok=1
+t_result 'doctor sees abx loaded in the shell' $shell_ok "got: $doctor"
+t_result 'doctor passes every check in a shell set up by abx setup' $all_ok "got: $doctor"
 
 zpty -d abx
 print -r -- "1..$total"
