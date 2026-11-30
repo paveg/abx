@@ -1,0 +1,12 @@
+[[abbr]]
+key = "gs"
+expand = "git status"
+
+[[abbr]]
+key = "gcm"
+expand = "git commit -m \"%\""
+
+[[abbr]]
+key = "G"
+expand = "| grep"
+global = true
