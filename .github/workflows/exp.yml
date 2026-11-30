@@ -1,0 +1,19 @@
+name: exp
+on:
+  push:
+    branches: [exp/startup]
+permissions:
+  contents: read
+jobs:
+  startup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          path: old
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y zsh
+      - run: cargo build --release && (cd old && cargo build --release)
+      - run: zsh -f exp/startup.zsh $PWD/target/release/abx $PWD/old/target/release/abx
