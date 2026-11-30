@@ -259,7 +259,7 @@ impl Check {
 }
 
 /// The cache check, and the generation of the cache when it could be read. The cache is judged
-/// against the abx binary it records, the one that built it, not the abx running doctor.
+/// against the abx binary it records, which its precmd hook runs, not the abx running doctor.
 fn check_cache(config: &Config, cache: &Path) -> (Check, Option<String>) {
     let rebuild = format!("abx init zsh --output {}", zsh::word(&cache.to_string_lossy()));
     let script = match read_optional(cache) {

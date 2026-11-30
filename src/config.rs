@@ -2,7 +2,6 @@
 //! user's comments and formatting.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::ops::Range;
@@ -114,21 +113,7 @@ struct RawAbbr {
 
 /// `$ABX_CONFIG`, else `$XDG_CONFIG_HOME/abx/config.toml`, else `~/.config/abx/config.toml`.
 pub fn default_path() -> Result<PathBuf, Error> {
-    locate().map(|(path, _)| path)
-}
-
-/// The variables that [`default_path`] reads, and the value of each: `ABX_CONFIG`, then
-/// `XDG_CONFIG_HOME`, then `HOME`, up to the first one that decides the path.
-pub type PathVars = Vec<(&'static str, Option<OsString>)>;
-
-/// The config path, and the variables it was chosen from.
-pub fn locate() -> Result<(PathBuf, PathVars), Error> {
-    let mut vars = PathVars::new();
-    let mut var = |name| {
-        let value = std::env::var_os(name);
-        vars.push((name, value.clone()));
-        value.filter(|v| !v.is_empty()).map(PathBuf::from)
-    };
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let path = if let Some(p) = var("ABX_CONFIG") {
         p
     } else if let Some(dir) = var("XDG_CONFIG_HOME").filter(|d| d.is_absolute()) {
@@ -136,8 +121,7 @@ pub fn locate() -> Result<(PathBuf, PathVars), Error> {
     } else {
         var("HOME").ok_or(Error::NoConfigPath)?.join(".config/abx/config.toml")
     };
-    let path = std::path::absolute(&path).map_err(|source| Error::Io { path, source })?;
-    Ok((path, vars))
+    std::path::absolute(&path).map_err(|source| Error::Io { path, source })
 }
 
 /// Where the config file defines each key: the byte range of its `key` value.

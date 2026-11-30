@@ -28,6 +28,25 @@ pub fn quote(s: &str) -> String {
     out
 }
 
+/// [`quote`] for a path, byte for byte. A path that is not UTF-8 becomes one `$'...'` word, with
+/// each byte outside printable ASCII, and each `'` and `\`, written as `\xHH`.
+pub fn quote_path(p: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt as _;
+    if let Some(s) = p.to_str() {
+        return quote(s);
+    }
+    let mut out = String::from("$'");
+    for &b in p.as_os_str().as_bytes() {
+        if (b.is_ascii_graphic() || b == b' ') && b != b'\'' && b != b'\\' {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "\\x{b:02x}");
+        }
+    }
+    out.push('\'');
+    out
+}
+
 /// `s` as one shell word: as is when it holds only characters no shell treats as syntax,
 /// otherwise quoted. For commands that abx prints for a person to copy.
 pub fn word(s: &str) -> String {
@@ -46,7 +65,7 @@ pub struct Sync<'a> {
 }
 
 /// The `.zshrc` snippet. It sources the cache and runs abx only when the cache is missing. The
-/// cached script rebuilds itself when abx or the config changed since: see [`CHECK`] and `SYNC`.
+/// cached script rebuilds itself when abx or the config changed since: see `CHECK` and `SYNC`.
 pub const LOADER: &str = r##"# abx: fish-style abbreviations. Sources the cached script and runs abx only
 # when the cache is missing; the script rebuilds itself when abx or the config changes.
 () {
@@ -305,15 +324,18 @@ const UNHOOK: &str = r##"
 const SYNC_VARS: &str = "\n  typeset -g _abx_conf=";
 
 const SYNC: &str = r##"
-  # Before each prompt: rebuild the cache with the abx on PATH if the config or the abx that
-  # built it is newer, then reload it if this shell runs an older generation. Costs a few stat
-  # calls and one short read. -nt is false when either file is missing, so the negated test also
+  # Before each prompt: rebuild the cache if the config is newer, or the abx that built it is
+  # newer or gone, then reload it if this shell runs an older generation. Costs a few stat calls
+  # and one short read. -nt is false when either file is missing, so the negated test also
   # rebuilds when an upgrade has deleted the abx that built the cache, at no extra stat. The
-  # reload sets _abx_reload, which skips the check a new shell makes.
+  # rebuild reads the recorded config, so a cd never changes it, and records the abx it runs.
+  # ARGV0 keeps the name abx for a version manager's shim that the recorded path resolves to.
   _abx_sync() {
     emulate -L zsh
     if [[ ! -e $_abx_cache || $_abx_conf -nt $_abx_cache || ! $_abx_cache -nt $_abx_bin ]]; then
-      abx init zsh --output $_abx_cache || return 0
+      local bin=$_abx_bin
+      [[ -x $bin ]] || bin=${commands[abx]:-abx}
+      ARGV0=abx ABX_CONFIG=$_abx_conf $bin init zsh --output $_abx_cache --bin $bin || return 0
     fi
     local head _abx_reload
     { IFS= read -r head <$_abx_cache; } 2>/dev/null
@@ -322,46 +344,7 @@ const SYNC: &str = r##"
   (( ${precmd_functions[(Ie)_abx_sync]} )) || precmd_functions+=(_abx_sync)
 "##;
 
-/// A fact about the files and variables that chose what built a cache. A new shell trusts the
-/// cache while every fact holds. `$exe` is the first `abx` on the shell's PATH. The facts name
-/// the config and the cache through `_abx_conf` and `_abx_cache`, which the script sets, because
-/// the shell parses every byte of the check at each start.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Fact {
-    /// `$exe` is this file.
-    Exe(PathBuf),
-    /// `$exe` has the mtime of the cache's [`stamp_path`]. It catches an abx replaced at the
-    /// same path.
-    ExeMtime,
-    /// No abx was on PATH.
-    NoExe,
-    /// The config path leads to this file.
-    Config(PathBuf),
-    /// The config path is not a symlink.
-    ConfigNotSymlink,
-    /// Nothing is at the config path.
-    ConfigAbsent,
-    /// The variable is exported with this value, or is not exported when `None`. abx sees only
-    /// exported variables.
-    Var(&'static str, Option<String>),
-}
-
-impl Fact {
-    fn test(&self) -> String {
-        match self {
-            Fact::Exe(p) => format!("$exe -ef {}", quote(&p.to_string_lossy())),
-            Fact::ExeMtime => "! $exe -nt $_abx_cache.stamp && ! $_abx_cache.stamp -nt $exe".to_owned(),
-            Fact::NoExe => "-z $exe".to_owned(),
-            Fact::Config(p) => format!("$_abx_conf -ef {}", quote(&p.to_string_lossy())),
-            Fact::ConfigNotSymlink => "! -L $_abx_conf".to_owned(),
-            Fact::ConfigAbsent => "! -e $_abx_conf".to_owned(),
-            Fact::Var(name, Some(v)) => format!("${{(t){name}}} == *export* && ${name} == {}", quote(v)),
-            Fact::Var(name, None) => format!("${{(t){name}}} != *export*"),
-        }
-    }
-}
-
-/// The file next to the cache whose mtime is the mtime of the abx that built the cache.
+/// The file next to a cache whose mtime is the mtime of the abx that built it.
 pub fn stamp_path(cache: &Path) -> PathBuf {
     let mut path = cache.as_os_str().to_owned();
     path.push(".stamp");
@@ -369,24 +352,41 @@ pub fn stamp_path(cache: &Path) -> PathBuf {
 }
 
 /// The end of the script's function in a cache, after the precmd hook. It runs when a new shell
-/// sources the cache, and costs no function call of its own. [`with_check`] adds it after the
-/// generation is taken, so it changes no generation.
+/// sources the cache, with zsh builtins only. [`with_check`] adds it after the generation is
+/// taken, so it changes no generation, and fills in `@STAMP@` and `@FILE@`, the config file the
+/// cache was built from with symlinks resolved.
 const CHECK: &str = r##"
-  # A new shell rebuilds this file for another abx or config.
+  # A new shell rebuilds this file once when it would run another abx file, or read another
+  # config file, than the ones that built it. A reload skips this. =abx finds abx as running it
+  # would, and no_hash_dirs keeps the other PATH directories out of the command hash table.
   (( ${+_abx_reload} )) && return
-  local exe
-  for exe in $^path/abx; do [[ -f $exe && -x $exe ]] && break; exe=; done
-  [[ -n $exe ]] || return
-  [[ @FACTS@ ]] && return
+  setopt no_hash_dirs no_nomatch
+  local exe==abx c=$HOME/.config/abx/config.toml
+  [[ $exe == '=abx' ]] && return
+  # The config abx would read. It sees only exported variables.
+  if [[ -n $ABX_CONFIG && ${(t)ABX_CONFIG} == *export* ]]; then
+    c=$ABX_CONFIG
+  elif [[ $XDG_CONFIG_HOME == /* && ${(t)XDG_CONFIG_HOME} == *export* ]]; then
+    c=$XDG_CONFIG_HOME/abx/config.toml
+  fi
+  [[ $c == /* ]] || c=$PWD/$c
+  [[ $exe -ef $_abx_bin@STAMP@ &&
+    ( $c -ef @FILE@ || ( ! -e $c && ${c:a} == ${_abx_conf:a} ) ) ]] && return
   local _abx_reload
-  $exe init zsh --output $_abx_cache && source $_abx_cache
+  ABX_CONFIG=$c $exe init zsh --output $_abx_cache --bin $exe && source $_abx_cache
 "##;
 
+/// Placed in `CHECK` when the stamp holds the mtime of abx exactly. It catches an abx replaced
+/// at the same path by one with any other mtime, as unpacking a release archive does.
+const STAMP: &str =
+    " && -e $_abx_cache.stamp &&\n    ! $exe -nt $_abx_cache.stamp && ! $exe -ot $_abx_cache.stamp";
+
 /// `script`, a cache's script from [`script`] with a [`Sync`], with the startup check at the end
-/// of its function. The check holds while every fact does.
-pub fn with_check(script: &str, facts: &[Fact]) -> String {
-    let tests: Vec<String> = facts.iter().map(Fact::test).collect();
-    let check = CHECK.replace("@FACTS@", &tests.join(" &&\n    "));
+/// of its function. `config_file` is the config it was built from, with symlinks resolved, and
+/// `stamped` says whether `<cache>.stamp` holds the mtime of its abx.
+pub fn with_check(script: &str, config_file: &Path, stamped: bool) -> String {
+    let check = CHECK.replace("@STAMP@", if stamped { STAMP } else { "" });
+    let check = check.replace("@FILE@", &quote_path(config_file));
     let body = script.strip_suffix("}\n").unwrap_or(script);
     format!("{body}{check}}}\n")
 }
@@ -414,13 +414,12 @@ pub fn script(abbrs: &AbbrSet, options: &Options, sync: Option<&Sync>) -> String
     }
     body.push_str(&widgets(options));
     if let Some(sync) = sync {
-        let path = |p: &Path| quote(&p.to_string_lossy());
         let _ = writeln!(
             body,
             "{SYNC_VARS}{} _abx_cache={} _abx_bin={}",
-            path(sync.config),
-            path(sync.cache),
-            path(sync.bin)
+            quote_path(sync.config),
+            quote_path(sync.cache),
+            quote_path(sync.bin)
         );
         body.push_str(SYNC);
     }
