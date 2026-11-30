@@ -1,1 +1,3 @@
+mod abbr;
+
 fn main() {}
