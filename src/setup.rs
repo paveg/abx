@@ -341,6 +341,13 @@ pub fn doctor(json: bool, p: Paint) -> ExitCode {
         }
     };
 
+    // The generated script exports _abx_gen and _abx_pid, the loading shell's PID. Every process
+    // that shell starts inherits them, so they count only when that shell started doctor.
+    let shell = std::env::var("_abx_gen").ok();
+    let started_by_loader = std::env::var("_abx_pid").ok().and_then(|pid| pid.parse().ok())
+        == Some(std::os::unix::process::parent_id());
+    let loaded_here = shell.is_some() && started_by_loader;
+
     let zshrc = zshrc_path();
     let (zshrc_text, zshrc_error) = match zshrc.as_deref().map(read_optional) {
         Some(Ok(text)) => (text, None),
@@ -357,6 +364,13 @@ pub fn doctor(json: bool, p: Paint) -> ExitCode {
         (Some(path), Some(_)) => {
             Check::new("zshrc", Status::Pass, format!("{} loads abx", path.display()), None)
         }
+        (Some(path), None) if loaded_here => {
+            let message = format!(
+                "this shell loaded abx, but no loader is in {}; a file it sources may hold it",
+                path.display()
+            );
+            Check::new("zshrc", Status::Warn, message, None)
+        }
         (Some(path), None) if zshrc_text.is_none() => {
             Check::new("zshrc", Status::Fail, format!("{} does not exist", path.display()), setup_hint)
         }
@@ -365,11 +379,6 @@ pub fn doctor(json: bool, p: Paint) -> ExitCode {
         }
     });
 
-    // The generated script exports _abx_gen and _abx_pid, the loading shell's PID. Every process
-    // that shell starts inherits them, so they count only when that shell started doctor.
-    let shell = std::env::var("_abx_gen").ok();
-    let started_by_loader = std::env::var("_abx_pid").ok().and_then(|pid| pid.parse().ok())
-        == Some(std::os::unix::process::parent_id());
     checks.push(match (shell, cache_generation) {
         (None, _) => Check::new(
             "shell",

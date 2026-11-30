@@ -196,7 +196,7 @@ config does not parse. `bindings` appears only when `.zshrc` loads abx.
 | --- | --- |
 | `config` | Fail: the config does not parse. Warn: the file does not exist. |
 | `cache` | Fail: `${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh` is missing or unreadable, or its generation differs from the script this config and the `abx` binary the cache records would write. The hint says whether the precmd hook rebuilds it at the next prompt. Skip: the config does not parse, or another version of abx built the cache and still exists. |
-| `zshrc` | Fail: `${ZDOTDIR:-$HOME}/.zshrc` cannot be read or does not load abx. |
+| `zshrc` | Fail: `${ZDOTDIR:-$HOME}/.zshrc` cannot be read or does not load abx. Warn instead, with no hint, when it has no loader but doctor runs in a shell that loaded abx: a file it sources may load abx. |
 | `shell` | Fail: `_abx_gen` is not in the environment. Skip: `_abx_pid` is not doctor's parent process, so doctor cannot tell. Warn: `_abx_gen` differs from the cache's generation. |
 | `commands` | Warn, once per key: a command abbreviation hides a program on `PATH`. |
 | `scopes` | Warn, once per key: the key is in both scopes. |

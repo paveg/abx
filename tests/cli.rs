@@ -1000,3 +1000,21 @@ fn doctor_trusts_the_exported_generation_only_from_the_shell_that_loaded_abx() {
     assert_eq!(shell(None)["status"], "skip", "a cache from before _abx_pid proves nothing");
     assert_eq!(shell(Some(&std::process::id().to_string()))["status"], "pass");
 }
+
+#[test]
+fn doctor_warns_when_the_loading_shell_found_abx_outside_zshrc() {
+    let env = Env::new();
+    let cache = env.dir.path().join(".cache/abx/init.zsh");
+    let generation = env.json(&["init", "zsh", "--output", cache.to_str().unwrap()], 0)["generation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fs::write(env.dir.path().join(".zshrc"), "for f in ~/.zsh/*.zsh; do source $f; done\n").unwrap();
+    let r = doctor(&env, Some(&generation), 0);
+    let zshrc = &r["checks"][2];
+    assert_eq!((zshrc["name"].as_str(), zshrc["status"].as_str()), (Some("zshrc"), Some("warn")), "{r}");
+    assert!(zshrc["hint"].is_null(), "a second loader is not the fix: {zshrc}");
+    let r = doctor(&env, None, 1);
+    assert_eq!(r["checks"][2]["status"], "fail");
+    assert!(r["checks"][2]["hint"].as_str().unwrap().contains("--write"));
+}
