@@ -54,17 +54,12 @@ enum Cmd {
     /// Print the zsh script, or write it to a cache file that reloads itself
     Init {
         shell: Shell,
-        /// Write the script to FILE, and the mtime of abx to FILE.stamp. The script rebuilds
-        /// itself when abx or the config changes
+        /// Write the script to FILE and enable reloading when the config changes
         #[arg(long, value_name = "FILE", conflicts_with = "print_loader")]
         output: Option<PathBuf>,
         /// Print the .zshrc snippet that sources the cached script
         #[arg(long)]
         print_loader: bool,
-        /// The abx command the shell runs, when it is not this binary but a wrapper or a shim.
-        /// The cached script passes it
-        #[arg(long, value_name = "PATH", requires = "output", hide = true)]
-        bin: Option<PathBuf>,
     },
     /// Add an abbreviation, or confirm an identical one exists
     Add {
@@ -273,7 +268,7 @@ fn parse_expansion(input: String) -> Result<Expansion, Error> {
 
 fn run(cmd: Cmd, json: bool, p: Paint) -> Result<ExitCode, Error> {
     let done = match cmd {
-        Cmd::Init { shell: Shell::Zsh, output, print_loader, bin } => init(output, print_loader, bin, json),
+        Cmd::Init { shell: Shell::Zsh, output, print_loader } => init(output, print_loader, json),
         Cmd::Add { key, expansion, global, force, dry_run } => {
             let key = parse_key(key)?;
             let expansion = parse_expansion(expansion)?;
@@ -389,7 +384,7 @@ fn current_bin() -> PathBuf {
     std::env::current_exe().and_then(std::fs::canonicalize).unwrap_or_else(|_| PathBuf::from("abx"))
 }
 
-fn init(output: Option<PathBuf>, print_loader: bool, bin: Option<PathBuf>, json: bool) -> Result<(), Error> {
+fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), Error> {
     if print_loader {
         emit(json, &json!({"loader": zsh::LOADER}), || zsh::LOADER.to_owned());
         return Ok(());
@@ -405,12 +400,10 @@ fn init(output: Option<PathBuf>, print_loader: bool, bin: Option<PathBuf>, json:
     // On a bad config, mark the old cache fresh so the precmd hook reports the error once and
     // keeps the last good abbreviations instead of rerunning abx before every prompt.
     let config = Config::load(config_path.clone()).inspect_err(|_| touch(&output))?;
-    // Resolved, so that the cache names the file the shell runs, which a later upgrade replaces.
-    let bin = bin.and_then(|bin| std::fs::canonicalize(bin).ok()).unwrap_or_else(current_bin);
+    let bin = current_bin();
     let sync = zsh::Sync { config: &config_path, cache: &output, bin: &bin };
     let script = zsh::script(&config.abbrs, &config.options, Some(&sync));
-    let file = std::fs::canonicalize(&config_path).unwrap_or_else(|_| config_path.clone());
-    write_cache(&output, &script, &file, &bin)
+    config::write_atomic(&output, script.as_bytes(), false)
         .map_err(|source| Error::Io { path: output.clone(), source })?;
     if json {
         let generation = zsh::generation(&script).unwrap_or_default();
@@ -418,31 +411,6 @@ fn init(output: Option<PathBuf>, print_loader: bool, bin: Option<PathBuf>, json:
         write_stdout(&to_json(&report));
     }
     Ok(())
-}
-
-/// Write the cache with its startup check, then `<cache>.stamp` with the mtime of `bin`. The
-/// stamp goes to a temporary file first, to learn whether this file system keeps that mtime
-/// exactly; when it cannot, the check leaves the mtime out. It is renamed into place only after
-/// the cache, so a rebuild that fails anywhere leaves the old stamp, and the next new shell
-/// rebuilds again instead of trusting a stamp that vouches for the new abx.
-fn write_cache(cache: &Path, script: &str, config_file: &Path, bin: &Path) -> io::Result<()> {
-    let stamp = zsh::stamp_path(cache);
-    let dir = stamp.parent().unwrap_or(Path::new("."));
-    let name = stamp.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    let stamped = || {
-        let mtime = std::fs::metadata(bin)?.modified()?;
-        std::fs::create_dir_all(dir)?;
-        let file = std::fs::File::create(&tmp)?;
-        file.set_modified(mtime)?;
-        Ok::<_, io::Error>(file.metadata()?.modified()? == mtime)
-    };
-    let stamped = stamped().unwrap_or(false);
-    let script = zsh::with_check(script, config_file, stamped);
-    let result = config::write_atomic(cache, script.as_bytes(), false)
-        .and_then(|()| if stamped { std::fs::rename(&tmp, &stamp) } else { Ok(()) });
-    let _ = std::fs::remove_file(&tmp);
-    result
 }
 
 fn touch(path: &Path) {

@@ -218,7 +218,7 @@ because plain `alias` output does not mark global aliases. Suffix aliases are sk
 | `abx check` | Validate the config. Warn when a key hides a program on `PATH` or is in both scopes. |
 | `abx import zsh-abbr [FILE] [--force] [--dry-run]` | Import zsh-abbr user abbreviations from FILE, or from stdin. |
 | `abx import aliases [--force] [--dry-run]` | Import `alias -L` output from stdin. |
-| `abx init zsh [--output FILE \| --print-loader]` | Print the zsh script, write it to a cache file, or print the loader. `--output` also writes `FILE.stamp`, which has the mtime of `abx`, for the startup check. |
+| `abx init zsh [--output FILE \| --print-loader]` | Print the zsh script, write it to a cache file, or print the loader. |
 | `abx schema` | Print the JSON Schema of the config. |
 | `abx` | Print a short guide. |
 
@@ -241,21 +241,11 @@ that expand them.
   looks it up in one or two arrays. Only on a match does it check command position and ask zsh's
   lexer whether the word is inside a quote. No process starts.
 - **Startup.** The loader sources a cached script of about 9 KB for 100 abbreviations and copies
-  the main keymap. The script then checks, with zsh builtins only, that the shell would run the
-  same `abx` file and read the same config file as the ones that built the cache. It finds `abx`
-  as running it would, works out the config path by the rules under
-  [Configuration](#configuration), and compares both files by device and inode. It also compares
-  the mtime of `abx` with `FILE.stamp`, so an archive unpacked over `abx` counts as a change. So
-  a new shell picks up an upgrade or a home-manager switch, even when the new files keep an old
-  mtime. The check takes about 30 µs with 5 directories on `PATH`, 50 µs with 30 and 100 µs with
-  100, when `abx` comes near the end: zsh tests each directory before the one that holds `abx`.
-  Startup runs `abx` only when the cache does not exist or a check fails, and then once,
-  because the rebuild records the new files.
+  the main keymap. It runs `abx` only when the cache does not exist.
 - **Reload.** Before each prompt, a `precmd` hook compares file times with the zsh `-nt` test.
   When the config or the `abx` binary is newer than the cache, or an upgrade has deleted the
-  `abx` that built it, the hook rebuilds the cache once. It runs the `abx` that built the cache,
-  or the `abx` on `PATH` when that one is gone, with the config the cache was built from. Every
-  open shell then sources the new cache at its next prompt.
+  `abx` that built it, the hook runs `abx` once to rebuild the cache. Every open shell then
+  sources the new cache at its next prompt.
 
 | Key | Effect |
 | --- | --- |
@@ -285,18 +275,10 @@ Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
   position.
 - `abx expand` approximates zsh's lexer. It knows quotes and backslashes but not `$(` or `${`.
   The zsh widget uses zsh's own lexer.
-- Shells that read different configs, through `ABX_CONFIG` or `XDG_CONFIG_HOME`, share one cache.
-  Each new shell rebuilds it for its own config, and open shells load that build at their next
-  prompt.
-- A relative `ABX_CONFIG` names a file in the directory where the shell started. A `cd` does not
-  change which file that shell reads.
-- When `abx` on `PATH` is a wrapper or a version manager's shim, abx records the shim. A switch to
-  another version behind the same shim shows only after the next config edit or rebuild.
-- An open shell keeps the `abx` and config it recorded. After a `PATH` or `ABX_CONFIG` change, or
-  a home-manager switch that keeps every mtime, a new shell picks up the change.
+- The cache records the config path it was built from. After you change `ABX_CONFIG`, delete the
+  cache or run `abx init zsh --output` on it.
 - Live reload compares file times. On a file system with one-second timestamps, an edit in the
-  same second as the cache write waits for the next edit. When the cache's file system cannot
-  hold the exact mtime of `abx`, the startup check does not see an `abx` replaced in place.
+  same second as the cache write waits for the next edit.
 - `abx add` and `abx rm` edit only `[[abbr]]` tables. They read an `abbr = [...]` inline array
   but do not edit it.
 
