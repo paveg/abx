@@ -322,5 +322,40 @@ ok=0
 [[ $t_plugin_status == 0 && $mapfile[$T/plugin.out] == "1 $T/fakebin/abx" && ! -e $T/fakebin/abx.ran ]] && ok=1
 t_result 'the plugin runs no abx when the cache is fresh' $ok $t_plugin_desc
 
+# Options and paths the plugin and the loader must survive.
+mkdir -p "$T/arch dir" $T/noexec || exit 1
+cp -- $repo/abx.plugin.zsh $ABX_BIN "$T/arch dir/" && cp -- $ABX_BIN $T/noexec/abx && chmod -x $T/noexec/abx ||
+  exit 1
+PATH=$T/nobin XDG_CACHE_HOME=$T/ws-cache ${commands[zsh]:-zsh} -fc \
+  'setopt sh_word_split; source "$0"; print -rn -- ${+functions[_abx_expand]}' "$T/arch dir/abx.plugin.zsh" \
+  >| $T/plugin.out 2>| $T/plugin.err
+ok=$(( $? == 0 ))
+[[ $mapfile[$T/plugin.out] == 1 ]] || ok=0
+t_result 'the plugin loads from a directory with a space under sh_word_split' $ok "stderr: $mapfile[$T/plugin.err]"
+$ABX_BIN init zsh --print-loader >| $T/loader.zsh || exit 1
+PATH=${ABX_BIN:h} XDG_CACHE_HOME="$T/ws cache" ${commands[zsh]:-zsh} -fc \
+  'setopt sh_word_split; source $0; print -rn -- ${+functions[_abx_expand]}' $T/loader.zsh \
+  >| $T/plugin.out 2>| $T/plugin.err
+ok=0
+[[ $mapfile[$T/plugin.out] == 1 && -r "$T/ws cache/abx/init.zsh" ]] && ok=1
+t_result 'the loader writes a cache path with a space under sh_word_split' $ok "stderr: $mapfile[$T/plugin.err]"
+(cd $T/archive && PATH=. XDG_CACHE_HOME=$T/rel-cache ${commands[zsh]:-zsh} -fc \
+  'source $0; print -rn -- ${+functions[_abx_expand]}' $repo/abx.plugin.zsh) >| $T/plugin.out 2>| $T/plugin.err
+ok=0
+[[ $mapfile[$T/plugin.out] == 1 ]] && ok=1
+t_result 'the plugin finds abx through a relative PATH entry' $ok "stderr: $mapfile[$T/plugin.err]"
+PATH=$T/noexec XDG_CACHE_HOME=$T/noexec-cache ${commands[zsh]:-zsh} -fc \
+  'source $0; print -rn -- ${+functions[_abx_expand]}' $T/archive/abx.plugin.zsh >| $T/plugin.out 2>| $T/plugin.err
+ok=0
+[[ $mapfile[$T/plugin.out] == 1 && -z $mapfile[$T/plugin.err] ]] && ok=1
+t_result 'the plugin passes over an abx on PATH that cannot run' $ok "stderr: $mapfile[$T/plugin.err]"
+# Looking abx up must not read every PATH directory into the command hash table. The test above
+# built the cache, so loading runs no command; an interactive shell hashes directories.
+PATH=$T/noexec:${ABX_BIN:h}:/usr/bin:/bin XDG_CACHE_HOME=$T/noexec-cache ${commands[zsh]:-zsh} -fic \
+  'source $0; hash' $repo/abx.plugin.zsh </dev/null >| $T/plugin.out 2>| $T/plugin.err
+hashed=(${(f)mapfile[$T/plugin.out]})
+t_result 'the plugin hashes no more than abx' $(( ${#hashed} <= 1 )) \
+  "${#hashed} hashed commands, first ${(qqqq)hashed[1]-}, stderr: ${(qqqq)mapfile[$T/plugin.err]}"
+
 print -r -- "1..$total"
 exit $(( fails > 0 ))
