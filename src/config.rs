@@ -142,7 +142,8 @@ pub fn parse(path: &Path, src: &str) -> Result<(AbbrSet, Options), Error> {
             .map_err(|e| invalid(line_of(a.expand.span().start), format!("{key}: {e}")))?;
         let scope = Scope::from_global(a.global);
         if let Some(first) = first_line.insert((scope, key.clone()), line) {
-            let msg = format!("duplicate {} key {key:?}, first defined on line {first}", scope.as_str());
+            let msg =
+                format!("duplicate {} key {:?}, first defined on line {first}", scope.as_str(), key.as_str());
             return Err(invalid(line, msg));
         }
         abbrs.insert(scope, key, expansion);
@@ -386,7 +387,7 @@ global = true
         let err = parse_str(src).unwrap_err();
         assert_eq!(err.code(), "config_invalid");
         assert_eq!(err.line(), Some(6));
-        assert!(err.message().contains("line 2"), "{err}");
+        assert_eq!(err.message(), "duplicate command key \"gs\", first defined on line 2");
     }
 
     #[test]
