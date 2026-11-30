@@ -62,9 +62,52 @@ jobs:
           zsh -f bench/bench.zsh target/release/abx | tee -a "$GITHUB_STEP_SUMMARY"
           echo "Release binary: $(stat -c %s target/release/abx) bytes." | tee -a "$GITHUB_STEP_SUMMARY"
 
+  goreleaser:
+    name: goreleaser check and snapshot
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/release-tools
+      - run: goreleaser check
+      - run: goreleaser release --snapshot --clean
+      - run: dist/abx_x86_64-unknown-linux-musl/abx --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darwin-archives
+          path: dist/*_darwin_*.tar.gz
+          retention-days: 3
+
+  # The macOS binaries are cross-linked on Linux without the macOS SDK. Run one on a Mac.
+  goreleaser-macos:
+    name: snapshot archive on macOS
+    needs: goreleaser
+    runs-on: macos-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: darwin-archives
+      - name: Unpack the arm64 archive and load its plugin
+        run: |
+          mkdir archive
+          tar -xzf ./*_darwin_arm64.tar.gz -C archive
+          archive/abx --version
+          HOME=$PWD XDG_CACHE_HOME=$PWD/cache PATH=/usr/bin:/bin \
+            zsh -fc 'source archive/abx.plugin.zsh && (( ${+functions[_abx_expand]} ))'
+
+  nix:
+    name: nix build and flake check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - run: nix build -L
+      - run: nix flake check -L
+
   ci-passed:
     if: always()
-    needs: [lint, test, bench]
+    needs: [lint, test, bench, goreleaser, goreleaser-macos, nix]
     runs-on: ubuntu-latest
     steps:
       - name: Require every job to succeed
