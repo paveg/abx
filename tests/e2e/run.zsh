@@ -354,9 +354,9 @@ PATH=$T/noexec XDG_CACHE_HOME=$T/noexec-cache ${commands[zsh]:-zsh} -fc \
 ok=0
 [[ $mapfile[$T/plugin.out] == 1 && -z $mapfile[$T/plugin.err] ]] && ok=1
 t_result 'the plugin passes over an abx on PATH that cannot run' $ok "stderr: $mapfile[$T/plugin.err]"
-# Looking abx up must not read every PATH directory into the command hash table. The test above
-# built the cache, so loading runs no command; an interactive shell hashes directories.
-PATH=$T/noexec:${ABX_BIN:h}:/usr/bin:/bin XDG_CACHE_HOME=$T/noexec-cache ${commands[zsh]:-zsh} -fic \
+# Looking abx up must not read every PATH directory into the command hash table, as an
+# interactive shell does when it looks up a command by name.
+PATH=$T/noexec:${ABX_BIN:h}:$PATH XDG_CACHE_HOME=$T/noexec-cache ${commands[zsh]:-zsh} -fic \
   'source $0; hash' $repo/abx.plugin.zsh </dev/null >| $T/plugin.out 2>| $T/plugin.err
 hashed=(${(f)mapfile[$T/plugin.out]})
 t_result 'the plugin hashes no more than abx' $(( ${#hashed} <= 1 )) \
