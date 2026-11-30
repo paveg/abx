@@ -237,6 +237,28 @@ fn schema_describes_the_config_file() {
     assert_eq!(abbr["required"], json!(["key", "expand"]));
     assert_eq!(abbr["properties"]["global"]["type"], "boolean");
     assert_eq!(abbr["additionalProperties"], false);
+    let options = &schema["$defs"]["RawOptions"]["properties"];
+    for name in ["highlight_pending", "highlight_expanded"] {
+        assert!(options[name]["description"].is_string(), "{name}");
+    }
+    assert_eq!(schema["$defs"]["RawHighlight"]["anyOf"], json!([{"type": "boolean"}, {"type": "string"}]));
+}
+
+#[test]
+fn options_change_the_generated_script() {
+    let env = Env::new();
+    env.json(&["add", "gs", "git status"], 0);
+    let script = |env: &Env| String::from_utf8(env.run(&["init", "zsh"]).stdout).unwrap();
+    assert!(!script(&env).contains("add-zle-hook-widget line-pre-redraw"));
+    let abbrs = env.read_config();
+    env.write_config(&format!("[options]\nhighlight_pending = true\n\n{abbrs}"));
+    assert!(script(&env).contains("add-zle-hook-widget line-pre-redraw"));
+    env.write_config(&format!("[options]\nhighlight_pending = \"fg=red bold\"\n\n{abbrs}"));
+    let err = env.json(&["init", "zsh"], 1);
+    assert_eq!(
+        (err["error"]["code"].as_str(), err["error"]["line"].as_u64()),
+        (Some("config_invalid"), Some(2))
+    );
 }
 
 #[test]

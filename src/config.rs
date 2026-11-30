@@ -19,9 +19,79 @@ use crate::error::{Conflict, Error};
 #[serde(deny_unknown_fields)]
 #[schemars(title = "abx config")]
 pub struct RawConfig {
+    /// Settings for what abx shows while you type. Each one is off unless set.
+    #[serde(default)]
+    options: RawOptions,
     /// Abbreviations, one `[[abbr]]` table each.
     #[serde(default)]
     abbr: Vec<RawAbbr>,
+}
+
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RawOptions {
+    /// Highlight the word left of the cursor while the next Space would expand it. true uses
+    /// underline. A string is a zle highlight style such as "fg=cyan,underline". Needs zsh 5.9.
+    #[schemars(with = "Option<RawHighlight>")]
+    highlight_pending: Option<Spanned<RawHighlight>>,
+    /// Highlight the text that Space, ;, | or & just inserted, until the next key. true uses bold.
+    /// A string is a zle highlight style such as "fg=green". Needs zsh 5.9.
+    #[schemars(with = "Option<RawHighlight>")]
+    highlight_expanded: Option<Spanned<RawHighlight>>,
+}
+
+/// `true` for the default style, `false` for off, or a zle highlight style.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+enum RawHighlight {
+    Enabled(bool),
+    Style(String),
+}
+
+/// By hand, so a wrong type gets a message that names what is accepted.
+impl<'de> Deserialize<'de> for RawHighlight {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = RawHighlight;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("true, false, or a zle highlight style such as \"underline\"")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<RawHighlight, E> {
+                Ok(RawHighlight::Enabled(v))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<RawHighlight, E> {
+                Ok(RawHighlight::Style(v.to_owned()))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// A zle highlight style such as `underline` or `fg=#ff8800,bold`: attributes joined by commas,
+/// in the form `region_highlight` takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Style(String);
+
+impl Style {
+    fn parse(s: &str) -> Option<Style> {
+        let valid = !s.is_empty()
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '=' | ',' | '#' | '-' | '_'));
+        valid.then(|| Style(s.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The `[options]` table. `None` turns a highlight off.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Options {
+    /// The style of the word left of the cursor while it would expand.
+    pub highlight_pending: Option<Style>,
+    /// The style of the text a trigger key just inserted, until the next key.
+    pub highlight_expanded: Option<Style>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -54,7 +124,7 @@ pub fn default_path() -> Result<PathBuf, Error> {
 }
 
 /// Parse config text. `path` only labels errors.
-pub fn parse(path: &Path, src: &str) -> Result<AbbrSet, Error> {
+pub fn parse(path: &Path, src: &str) -> Result<(AbbrSet, Options), Error> {
     let line_of = |offset: usize| src[..offset].matches('\n').count() + 1;
     let raw: RawConfig = toml_edit::de::from_str(src).map_err(|e| Error::ConfigSyntax {
         path: path.to_owned(),
@@ -77,7 +147,25 @@ pub fn parse(path: &Path, src: &str) -> Result<AbbrSet, Error> {
         }
         abbrs.insert(scope, key, expansion);
     }
-    Ok(abbrs)
+    let highlight = |raw: Option<Spanned<RawHighlight>>, name: &str, default: &str| {
+        let Some(raw) = raw else { return Ok(None) };
+        let line = line_of(raw.span().start);
+        match raw.into_inner() {
+            RawHighlight::Enabled(false) => Ok(None),
+            RawHighlight::Enabled(true) => Ok(Some(Style(default.to_owned()))),
+            RawHighlight::Style(s) => Style::parse(&s).map(Some).ok_or_else(|| {
+                let msg = format!(
+                    "{name}: {s:?} is not a zle highlight style; write attributes such as underline or fg=cyan,bold, joined by commas"
+                );
+                invalid(line, msg)
+            }),
+        }
+    };
+    let options = Options {
+        highlight_pending: highlight(raw.options.highlight_pending, "highlight_pending", "underline")?,
+        highlight_expanded: highlight(raw.options.highlight_expanded, "highlight_expanded", "bold")?,
+    };
+    Ok((abbrs, options))
 }
 
 /// What an edit did to one abbreviation.
@@ -107,6 +195,7 @@ impl Change {
 pub struct Config {
     pub path: PathBuf,
     pub abbrs: AbbrSet,
+    pub options: Options,
     src: String,
     doc: Option<DocumentMut>,
 }
@@ -119,8 +208,8 @@ impl Config {
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(source) => return Err(Error::Io { path, source }),
         };
-        let abbrs = parse(&path, &src)?;
-        Ok(Config { path, abbrs, src, doc: None })
+        let (abbrs, options) = parse(&path, &src)?;
+        Ok(Config { path, abbrs, options, src, doc: None })
     }
 
     /// Make `key` expand to `expansion` in `scope`. A different existing expansion is a conflict
@@ -249,7 +338,11 @@ mod tests {
     use super::*;
 
     fn parse_str(src: &str) -> Result<AbbrSet, Error> {
-        parse(Path::new("config.toml"), src)
+        parse(Path::new("config.toml"), src).map(|(abbrs, _)| abbrs)
+    }
+
+    fn parse_options(src: &str) -> Result<Options, Error> {
+        parse(Path::new("config.toml"), src).map(|(_, options)| options)
     }
 
     fn key(s: &str) -> Key {
@@ -320,9 +413,51 @@ global = true
         assert_eq!((err.code(), err.line()), ("config_syntax", Some(2)));
     }
 
+    #[test]
+    fn options_are_off_unless_set() {
+        assert_eq!(parse_options("").unwrap(), Options::default());
+        let off = "[options]\nhighlight_pending = false\nhighlight_expanded = false\n";
+        assert_eq!(parse_options(off).unwrap(), Options::default());
+    }
+
+    #[test]
+    fn highlight_takes_true_for_the_default_style_or_a_style() {
+        let src = "[options]\nhighlight_pending = true\nhighlight_expanded = \"fg=#ff8800,bold\"\n";
+        let o = parse_options(src).unwrap();
+        assert_eq!(o.highlight_pending.as_ref().map(Style::as_str), Some("underline"));
+        assert_eq!(o.highlight_expanded.as_ref().map(Style::as_str), Some("fg=#ff8800,bold"));
+        let o = parse_options("[options]\nhighlight_expanded = true\n").unwrap();
+        assert_eq!(o.highlight_expanded.as_ref().map(Style::as_str), Some("bold"));
+    }
+
+    #[test]
+    fn bad_options_report_their_line() {
+        for (src, code, line) in [
+            ("[options]\nhighlight_pending = \"fg=red bold\"\n", "config_invalid", Some(2)),
+            ("\n[options]\nhighlight_expanded = \"\"\n", "config_invalid", Some(3)),
+            ("[options]\nhighlight_pending = \"$(id)\"\n", "config_invalid", Some(2)),
+            ("[options]\nhighlight_pending = 3\n", "config_syntax", Some(2)),
+            ("[options]\nhighlight = true\n", "config_syntax", Some(2)),
+        ] {
+            let err = parse_options(src).unwrap_err();
+            assert_eq!((err.code(), err.line()), (code, line), "{src:?}: {err}");
+        }
+    }
+
     fn config(src: &str) -> Config {
         let path = PathBuf::from("config.toml");
-        Config { abbrs: parse(&path, src).unwrap(), path, src: src.to_owned(), doc: None }
+        let (abbrs, options) = parse(&path, src).unwrap();
+        Config { abbrs, options, path, src: src.to_owned(), doc: None }
+    }
+
+    #[test]
+    fn edits_keep_the_options_table() {
+        let src = "[options]\nhighlight_pending = true # on\n";
+        let mut c = config(src);
+        c.put(Scope::Command, key("gs"), Expansion::parse("git status").unwrap(), false).unwrap();
+        let out = rendered(&c);
+        assert!(out.starts_with(src), "{out}");
+        assert_eq!(parse_options(&out).unwrap(), c.options);
     }
 
     fn rendered(c: &Config) -> String {

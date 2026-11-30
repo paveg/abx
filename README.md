@@ -78,6 +78,31 @@ global = true                    # expand anywhere, not only as a command
   expands only in command position.
 - A key may appear once per scope. A duplicate is an error that names both lines.
 
+### Options
+
+The `[options]` table turns on visual feedback while you type. Every option is off by default.
+An option that is off adds no code to the keystroke path and installs no hook.
+
+```toml
+[options]
+highlight_pending = true          # underline a word while Space would expand it
+highlight_expanded = "fg=green"   # color what an expansion inserted, until the next key
+```
+
+| Option | `true` means | Effect |
+| --- | --- | --- |
+| `highlight_pending` | `underline` | Highlight the word left of the cursor while it is an abbreviation that Space would expand there. |
+| `highlight_expanded` | `bold` | Highlight the text that Space, `;`, `\|` or `&` just inserted. The highlight ends at the next key. |
+
+Each option takes `true`, `false`, or a zle highlight style. A style is a list of attributes
+joined by commas, such as `bold`, `underline`, `standout`, `fg=COLOR` and `bg=COLOR`. A color is
+a name, a number from 0 to 255, or `#rrggbb`. `man zshzle` lists them under "Character
+Highlighting".
+
+Highlighting needs zsh 5.9 or later. It runs from a `zle-line-pre-redraw` hook added with
+`add-zle-hook-widget`, so other hooks keep running. abx marks its `region_highlight` entries with
+`memo=abx` and removes only those, so it works next to zsh-syntax-highlighting.
+
 `abx add` and `abx rm` edit the file in place and keep your comments and formatting. They write
 through symlinks, so a config managed by a dotfiles repository stays linked. `abx schema` prints
 the JSON Schema of the file.
@@ -147,6 +172,10 @@ find the word and one or two hash lookups. Only when a key matches does it check
 position and run zsh's lexer on the line. A word that is not a key costs the lookup and nothing
 else.
 
+With a highlight option on, the `zle-line-pre-redraw` hook runs before every redraw. It does the
+same lookup as a trigger key and touches `region_highlight` only when abx has an entry to add or
+remove.
+
 The precmd hook costs up to five `stat` calls and one short read of the cache's first line.
 Startup costs one `source` of a script of about 7 KB for 100 abbreviations. In an interactive
 shell, abx also starts one subshell to read what Space, `;`, `|` and `&` are bound to.
@@ -158,8 +187,8 @@ Measured on Linux, x86_64, with 100 abbreviations:
 | Release binary size | 1.16 MB |
 | `abx init zsh --output`, including process spawn | 2.4 ms median of 51 runs. A bare `/bin/true` spawn is 1.1 ms. |
 
-CI runs `bench/bench.zsh` on every push and posts per-call expansion cost, precmd cost and added
-startup time to the job summary. Run it yourself with `zsh -f bench/bench.zsh target/release/abx`.
+CI runs `bench/bench.zsh` on every push and posts per-call expansion cost, highlight hook cost,
+precmd cost and added startup time to the job summary. Run it yourself with `zsh -f bench/bench.zsh target/release/abx`.
 
 ## Limitations
 
@@ -173,6 +202,8 @@ startup time to the job summary. Run it yourself with `zsh -f bench/bench.zsh ta
   runs without wrappers, so `magic-space` runs as `.magic-space`. A binding made after abx loads
   replaces abx for that key. Enter is handled by wrapping the `accept-line` widget, so other
   wrappers keep working.
+- `highlight_expanded` marks expansions made by Space, `;`, `|` and `&`. An expansion made by
+  Enter is not highlighted. On zsh older than 5.9, both highlight options do nothing.
 - After `\` and a newline, zsh starts a fresh line, so the first word there counts as command
   position.
 - `abx expand` approximates zsh's lexer. It knows quotes and backslashes but not `$(` or
