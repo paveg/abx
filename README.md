@@ -1,59 +1,75 @@
 # abx
 
-Fish-style abbreviations for zsh. Type `gs`, press Space, and the line reads `git status `.
-The history keeps what actually ran, not the shorthand.
+Type `gs`, press Space, and abx rewrites the line to `git status` before you run it, so your
+history keeps the full command.
 
-abx is MIT-licensed and written from scratch in Rust. It is a permissive alternative to
-existing zsh abbreviation plugins, built for low keypress latency and fast startup.
+![Typing gs and Space in zsh turns the line into git status](docs/demo.gif)
 
-## How it works
+The demo was recorded with VHS in a real zsh on CI.
 
-abx is a compiler, not a daemon. `abx init zsh` reads your config and prints a self-contained
-zsh script. The script holds your abbreviations in two associative arrays, one per scope, and
-defines the widgets that expand them.
+## Why abx
 
-When you press a trigger key, zsh looks up the word in those arrays with builtins and parameter
-expansion only. No process starts, no subshell runs, and no external command executes. The
-`abx` binary runs only when the script must be regenerated.
+- **MIT license.** abx is written from scratch in Rust. zsh-abbr, which abx replaces, does not
+  allow commercial use.
+- **No process on a keypress.** abx compiles your abbreviations into a zsh script. A trigger key
+  runs zsh builtins and parameter expansion only.
+- **Low cost.** `bench/bench.zsh` measures the cost in CI, on Linux x86_64 with 100
+  abbreviations:
+
+| What | Cost |
+| --- | --- |
+| One trigger key: Space, `;`, `\|`, `&` or Enter | 20 to 68 µs |
+| Shell startup | +0.8 ms |
 
 ## Install
+
+abx needs zsh. Build it with a Rust toolchain:
 
 ```sh
 cargo install --git https://github.com/paveg/abx
 ```
 
-## Set up zsh
+Homebrew and Nix packages are coming.
 
-Append the loader to your `.zshrc`:
+## Quick start
 
-```sh
-abx init zsh --print-loader >> ~/.zshrc
-```
+1. Create the config and load abx from your `.zshrc`:
 
-The loader looks like this:
+   ```sh
+   abx setup --write
+   ```
 
-```zsh
-() {
-  local cache=${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh
-  [[ -r $cache ]] || abx init zsh --output $cache || return
-  source $cache
-}
-```
+   This creates `~/.config/abx/config.toml` with commented examples. It adds the loader to
+   `${ZDOTDIR:-$HOME}/.zshrc` between `# >>> abx >>>` and `# <<< abx <<<`. Without `--write`,
+   `abx setup` prints the block for you to add. A second run changes nothing.
 
-At startup it sources the cached script and runs `abx` only when the cache does not exist. The
-cached script adds a `precmd` hook. Before each prompt, the hook compares file times with the
-zsh `-nt` test, which needs no fork. When the config or the `abx` binary is newer than the cache,
-the hook runs `abx` once to regenerate the cache. Every open shell then reloads the new cache at
-its next prompt. So `abx add` in one terminal takes effect in all of them.
+2. Start a new shell:
 
-Load abx after `bindkey -e` or `bindkey -v`, after your own bindings of Space, `;`, `|` and `&`,
-and after any framework that binds them, such as oh-my-zsh. abx records what these keys run when
-it loads, and a key that does not expand still runs it. Load abx before zsh-syntax-highlighting.
+   ```sh
+   exec zsh
+   ```
 
-## Configure
+3. Add an abbreviation:
+
+   ```sh
+   abx add gs 'git status'
+   ```
+
+   At the next prompt, type `gs` and press Space. Every open shell picks up the change at its
+   next prompt.
+
+If an abbreviation does not expand, run `abx doctor`.
+
+## Configuration
 
 abx reads `$ABX_CONFIG`, else `$XDG_CONFIG_HOME/abx/config.toml`, else
-`~/.config/abx/config.toml`. A missing file means no abbreviations.
+`~/.config/abx/config.toml`. A missing file means no abbreviations. `abx add` and `abx rm` edit
+the file in place and keep your comments. They write through symlinks, so a config in a dotfiles
+repository stays linked. `abx schema` prints the JSON Schema of the file.
+
+### Abbreviations
+
+Each `[[abbr]]` table is one abbreviation:
 
 ```toml
 [[abbr]]
@@ -67,25 +83,33 @@ expand = "git commit -m \"%\""   # the cursor lands where % is
 [[abbr]]
 key = "G"
 expand = "| grep"
-global = true                    # expand anywhere, not only as a command
+global = true                    # expand anywhere, not only as the command
 ```
 
-- `key` is the word you type. It cannot be empty or contain whitespace, control characters, or
-  any of these characters: `;` `|` `&` `(` `)` `<` `>` `'` `"` `` ` `` `\`.
-- `expand` is the replacement text. The first lone `%` marks where the cursor goes. Write `%%`
-  for a literal `%`. A second lone `%` is an error, so `date +%F` must be written `date +%%F`.
-- `global = true` lets the abbreviation expand in any position. Without it, the abbreviation
-  expands only in command position.
-- A key may appear once per scope. A duplicate is an error that names both lines.
+| Field | Meaning |
+| --- | --- |
+| `key` | The word you type. It cannot be empty or contain whitespace, control characters, or any of `;` `\|` `&` `(` `)` `<` `>` `'` `"` `` ` `` `\`. A key appears once per scope. |
+| `expand` | The text that replaces the key. |
+| `global` | `true` expands the key anywhere on the line. The default, `false`, expands it only in command position. |
 
-`abx add` and `abx rm` edit the file in place and keep your comments and formatting. They write
-through symlinks, so a config managed by a dotfiles repository stays linked. `abx schema` prints
-the JSON Schema of the file.
+### Cursor marker
+
+The first lone `%` in `expand` marks where the cursor lands. The trigger key is then not
+inserted, so Space adds no space and Enter does not run the line. Write `%%` for a literal `%`. A
+second lone `%` is an error, so write `date +%%F`, not `date +%F`. `abx ls` colors the marker.
+
+### Command and global scope
+
+A command abbreviation expands only in command position: at the start of the line, or after `;`,
+`|`, `&`, `&&`, `||`, `(` or a newline. Assignments such as `FOO=1`, keywords such as `if` and
+`time`, and precommands such as `sudo -u root` and `env -i` keep command position. A global
+abbreviation expands in any position. When a key is in both scopes, the command abbreviation
+wins in command position and the global one wins elsewhere.
 
 ### Options
 
-The `[options]` table turns on visual feedback while you type. Every option is off by default.
-An option that is off adds no code to the keystroke path and installs no hook.
+The `[options]` table turns on highlighting while you type. Each option is off by default, and
+an option that is off adds no code to the script.
 
 ```toml
 [options]
@@ -95,128 +119,118 @@ highlight_expanded = "fg=green"   # color what an expansion inserted, until the 
 
 | Option | `true` means | Effect |
 | --- | --- | --- |
-| `highlight_pending` | `underline` | Highlight the word left of the cursor while it is an abbreviation that Space would expand there. |
-| `highlight_expanded` | `bold` | Highlight the text that Space, `;`, `\|` or `&` just inserted. The highlight ends at the next key. |
+| `highlight_pending` | `underline` | Highlight the word left of the cursor while Space would expand it. |
+| `highlight_expanded` | `bold` | Highlight the text that Space, `;`, `\|` or `&` just inserted, until the next key. |
 
-Each option takes `true`, `false`, or a zle highlight style. A style is a list of attributes
-joined by commas, such as `bold`, `underline`, `standout`, `fg=COLOR` and `bg=COLOR`. A color is
-a name, a number from 0 to 255, or `#rrggbb`. `man zshzle` lists them under "Character
-Highlighting".
+Each option takes `true`, `false`, or a zle highlight style such as `fg=cyan,bold`. `man zshzle`
+lists the attributes under "Character Highlighting". Highlighting needs zsh 5.9 or later and
+works next to zsh-syntax-highlighting.
 
-Highlighting needs zsh 5.9 or later. It runs from a `zle-line-pre-redraw` hook added with
-`add-zle-hook-widget`, so other hooks keep running. abx marks its `region_highlight` entries with
-`memo=abx` and removes only those, so it works next to zsh-syntax-highlighting.
+## Migrating from zsh-abbr
 
-## Expansion rules
+`abx setup` looks for your zsh-abbr user file at `$ABBR_USER_ABBREVIATIONS_FILE`, else
+`$XDG_CONFIG_HOME/zsh-abbr/user-abbreviations`, else
+`~/.config/zsh-abbr/user-abbreviations`. If it finds one, it prints how many abbreviations an
+import would add and the command that imports them.
+
+1. Preview the import:
+
+   ```sh
+   abx import zsh-abbr --dry-run ~/.config/zsh-abbr/user-abbreviations
+   ```
+
+2. Import:
+
+   ```sh
+   abx import zsh-abbr ~/.config/zsh-abbr/user-abbreviations
+   ```
+
+   The import adds every entry or none. If a key exists in abx with a different expansion, the
+   import stops. Pass `--force` to replace those keys.
+
+3. Remove zsh-abbr from your `.zshrc`. Both tools bind Space, so only one of them can expand.
+
+Imported text is literal, so a `%` from zsh-abbr is stored as `%%`.
+
+To turn shell aliases into abbreviations, run `alias -L | abx import aliases`. Use `alias -L`,
+because plain `alias` output does not mark global aliases. Suffix aliases are skipped.
+
+## CLI reference
+
+| Command | What it does |
+| --- | --- |
+| `abx setup [--write]` | Create the config if it is missing. Print the `.zshrc` loader, or add it with `--write`. Offer to import a zsh-abbr file. |
+| `abx doctor` | Check the config, the cache, `.zshrc`, the current shell, shadowed commands, and key bindings that come after abx. Exit 1 when a check fails. |
+| `abx add KEY EXPANSION [--global] [--force] [--dry-run]` | Add an abbreviation. Adding an identical one again changes nothing. |
+| `abx rm KEY [--global] [--dry-run]` | Remove an abbreviation. Removing a missing one succeeds. |
+| `abx ls` | List abbreviations, command scope first. |
+| `abx expand LINE` | Show how the last word of LINE would expand. |
+| `abx check` | Validate the config. Warn when a key hides a program on `PATH` or is in both scopes. |
+| `abx import zsh-abbr [FILE] [--force] [--dry-run]` | Import zsh-abbr user abbreviations from FILE, or from stdin. |
+| `abx import aliases [--force] [--dry-run]` | Import `alias -L` output from stdin. |
+| `abx init zsh [--output FILE \| --print-loader]` | Print the zsh script, write it to a cache file, or print the loader. |
+| `abx schema` | Print the JSON Schema of the config. |
+| `abx` | Print a short guide. |
+
+| Flag | Effect |
+| --- | --- |
+| `--json` | Print one JSON document on stdout. [AGENTS.md](AGENTS.md) documents each one. |
+| `--color auto\|always\|never` | Color human output. `auto` colors a terminal unless `NO_COLOR` is non-empty. Put it before the command, as in `abx --color always ls`, so that `abx add ll --color` adds an expansion. |
+
+The exit code is 0 on success, 1 for a user or config error or a failed `doctor` check, and 2 for
+a usage error. A config error names the file, line and column and shows the line. Where abx knows
+the fix, a `hint:` line gives it.
+
+## How it works
+
+abx runs no background process. `abx init zsh` reads the config and prints a zsh script. The
+script holds your abbreviations in associative arrays, one per scope, and defines the widgets
+that expand them.
+
+- **Keypress.** A trigger key runs `_abx_expand`. It finds the word with one pattern removal and
+  looks it up in one or two arrays. Only on a match does it check command position and ask zsh's
+  lexer whether the word is inside a quote. No process starts.
+- **Startup.** The loader sources a cached script of about 9 KB for 100 abbreviations and copies
+  the main keymap. It runs `abx` only when the cache does not exist.
+- **Reload.** Before each prompt, a `precmd` hook compares file times with the zsh `-nt` test.
+  When the config or the `abx` binary is newer than the cache, or an upgrade has deleted the
+  `abx` that built it, the hook runs `abx` once to rebuild the cache. Every open shell then
+  sources the new cache at its next prompt.
 
 | Key | Effect |
 | --- | --- |
-| Space | Expand the word before the cursor, then insert a space. When nothing expands, run what Space ran before abx loaded, such as `magic-space`. |
-| `;` `\|` `&` | Expand the word before the cursor, then insert the character. When nothing expands, run what the key ran before abx loaded. |
+| Space | Expand the word before the cursor, then insert a space. |
+| `;` `\|` `&` | Expand the word before the cursor, then insert the character. |
 | Enter | Expand the word before the cursor, then run the line. |
 | Ctrl+Space | Insert a space without expanding. |
 
-- The word is the text after the last whitespace or separator (`;`, `|`, `&` or `(`) before the
-  cursor, so `ls;gs` expands `gs`.
-- A word is in command position at the start of the line or after `;`, `|`, `&`, `&&`, `||`,
-  `(` or a newline. These words before it keep it in command position:
-  - Variable assignments, as in `FOO=1 gs` and `A=1 B+=2 gs`.
-  - The keywords `if`, `then`, `else`, `elif`, `do`, `while`, `until`, `!`, `{` and `time`.
-  - The precommands `sudo`, `env`, `exec`, `command`, `builtin`, `nocorrect` and `noglob`, with
-    their options. So `sudo gs`, `sudo -E gs`, `sudo -u root gs` and `env -i gs` all expand. In
-    `sudo -u gs`, the word `gs` is the argument of `-u`, so it does not expand.
-- When a key exists in both scopes, the command abbreviation wins in command position and the
-  global one wins elsewhere.
-- A word inside an open quote, or glued to the previous word by an escaped space, does not
-  expand. The zsh side asks zsh's own lexer through `${(z)LBUFFER}`.
-- When the expansion has a cursor marker, the trigger key is consumed. Space inserts no space,
-  and Enter does not run the line, so you can type the commit message first.
+When nothing expands, a trigger key runs what it ran before abx loaded, such as `magic-space`.
+So load abx after `bindkey -e` or `bindkey -v`, after your own bindings of these keys, and after
+frameworks such as oh-my-zsh. Load abx before zsh-syntax-highlighting. `abx doctor` warns when a
+`.zshrc` line after the loader binds a trigger key, or a line before it loads
+zsh-syntax-highlighting. `abx setup --write` adds the loader at the end of `.zshrc`, so it tells
+you when to move a zsh-syntax-highlighting line below it.
 
 Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
 
-## Commands
-
-| Command | Purpose |
-| --- | --- |
-| `abx init zsh` | Print the zsh script. |
-| `abx init zsh --output FILE` | Write the script to FILE and enable live reload. |
-| `abx init zsh --print-loader` | Print the `.zshrc` loader. |
-| `abx add KEY EXPANSION [--global] [--force] [--dry-run]` | Add an abbreviation. Adding an identical one again succeeds and changes nothing. |
-| `abx rm KEY [--global] [--dry-run]` | Remove an abbreviation. Removing a missing one succeeds. |
-| `abx ls` | List abbreviations, command scope first, each sorted by key. |
-| `abx expand LINE` | Show how the last word of LINE would expand. |
-| `abx check` | Validate the config. Warn when a command key hides a program on `PATH`, or a key is in both scopes. |
-| `abx schema` | Print the config's JSON Schema. |
-| `abx import zsh-abbr [FILE] [--force] [--dry-run]` | Import lines like `abbr "gs"="git status"` and `abbr -g "G"="\| grep"`. Reads stdin without FILE. |
-| `abx import aliases [--force] [--dry-run]` | Import `alias` output from stdin. |
-
-Every command accepts `--json`. The exit code is 0 on success, 1 for a user or config error,
-and 2 for a usage error. [AGENTS.md](AGENTS.md) documents the JSON output.
-
-### Import
-
-```sh
-abx import zsh-abbr ~/.config/zsh-abbr/user-abbreviations
-alias -L | abx import aliases
-```
-
-Import adds every entry or none. An entry that conflicts with a different existing expansion
-stops the import unless you pass `--force`. Imported text is literal, so a `%` in an alias is
-stored as `%%`. Use `alias -L` rather than `alias`, because plain `alias` output does not mark
-global aliases. Suffix aliases are skipped.
-
-## Performance
-
-The keypress path is the generated zsh function `_abx_expand`. It does one pattern removal to
-find the word and one or two hash lookups. Only when a key matches does it check command
-position and run zsh's lexer on the line. A word that is not a key costs the lookup and nothing
-else.
-
-With a highlight option on, the `zle-line-pre-redraw` hook runs before every redraw. It does the
-same lookup as a trigger key and touches `region_highlight` only when abx has an entry to add or
-remove.
-
-The precmd hook costs up to five `stat` calls and one short read of the cache's first line.
-Startup costs one `source` of a script of about 9 KB for 100 abbreviations. In an interactive
-shell, abx also copies the main keymap (`bindkey -N`). The first Space, `;`, `|` or `&` that
-does not expand reads from that copy what the key ran before, once per shell, through a temp
-file and without starting a process.
-
-Measured on Linux, x86_64, with 100 abbreviations:
-
-| What | Result |
-| --- | --- |
-| Release binary size | 1.16 MB |
-| `abx init zsh --output`, including process spawn | 2.4 ms median of 51 runs. A bare `/bin/true` spawn is 1.1 ms. |
-
-CI runs `bench/bench.zsh` on every push and posts per-call expansion cost, highlight hook cost,
-precmd cost and added startup time to the job summary. Run it yourself with
-`zsh -f bench/bench.zsh target/release/abx`.
-
 ## Limitations
 
-- abx knows which short options of `sudo`, `env` and `exec` take an argument, from a table in
-  `src/line.rs`. A long option with a separate argument, as in `sudo --user root gs`, ends command
-  position. Write `sudo --user=root gs` or `sudo -u root gs`.
-- Command position splits words on blanks. An assignment whose quoted value holds a blank, as in
-  `FOO="a b" gs`, ends command position.
-- abx binds Space, `;`, `|`, `&` and Ctrl+Space in the `emacs` and `viins` keymaps. A key that
-  does not expand runs the widget it had in the `main` keymap when abx loaded. A builtin widget
-  runs without wrappers, so `magic-space` runs as `.magic-space`. A binding made after abx loads
-  replaces abx for that key. Enter is handled by wrapping the `accept-line` widget, so other
-  wrappers keep working.
-- `highlight_expanded` marks expansions made by Space, `;`, `|` and `&`. An expansion made by
-  Enter is not highlighted. On zsh older than 5.9, both highlight options do nothing.
+- A long option with a separate argument ends command position: `sudo --user root gs` does not
+  expand. Write `sudo --user=root gs` or `sudo -u root gs`.
+- Command position splits words on blanks, so `FOO="a b" gs` does not expand.
+- abx binds its keys in the `emacs` and `viins` keymaps. A key binding made after abx loads
+  replaces abx for that key.
+- `highlight_expanded` does not mark an expansion made by Enter.
 - After `\` and a newline, zsh starts a fresh line, so the first word there counts as command
   position.
-- `abx expand` approximates zsh's lexer. It knows quotes and backslashes but not `$(` or
-  `${`. The zsh widget uses zsh's own lexer.
+- `abx expand` approximates zsh's lexer. It knows quotes and backslashes but not `$(` or `${`.
+  The zsh widget uses zsh's own lexer.
 - The cache records the config path it was built from. After you change `ABX_CONFIG`, delete the
   cache or run `abx init zsh --output` on it.
-- Live reload compares file modification times. On a file system with one-second timestamps, an
-  edit in the same second as the cache write can wait until the next edit.
-- `abx add` and `abx rm` edit only `[[abbr]]` tables. An `abbr = [...]` inline array is read but
-  not edited.
+- Live reload compares file times. On a file system with one-second timestamps, an edit in the
+  same second as the cache write waits for the next edit.
+- `abx add` and `abx rm` edit only `[[abbr]]` tables. They read an `abbr = [...]` inline array
+  but do not edit it.
 
 ## License
 

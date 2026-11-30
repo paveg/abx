@@ -63,7 +63,10 @@ _t_redraw() {
 zle -N _t_redraw
 add-zle-hook-widget line-pre-redraw _t_redraw
 EOF
-  $ABX_BIN init zsh --print-loader
+} > $HOME/.zshrc
+# abx setup appends the loader in its marker block, as a user would add it.
+$ABX_BIN setup --write >/dev/null || { print -u2 -r -- "setup failed: abx setup --write"; exit 1; }
+{
   cat <<'EOF'
 typeset -gi _t_n=0 _t_inits=0
 _t_report() {
@@ -90,7 +93,7 @@ preexec() {
 }
 git() { :; }
 EOF
-} > $HOME/.zshrc
+} >> $HOME/.zshrc
 
 integer n=0 inits=0 fails=0 total=0
 
@@ -246,6 +249,43 @@ t_line 'highlight_pending skips a command abbreviation in argument position' 'ec
 t_line 'highlight_expanded marks the expansion' 'newkey ' 'new expansion ' 14 \
   '0 1 bold memo=t;0 13 standout memo=abx'
 t_line 'highlight_expanded clears at the next key' 'newkey x' 'new expansion x' 15 '0 1 bold memo=t'
+
+# abx doctor, run from the shell, sees the generation the script exports and finds every piece.
+t_type 'abx doctor --json >| $T/doctor.json'$'\r'
+t_expect 'doctor runs in a shell that loaded abx' 'abx doctor --json >| $T/doctor.json'
+t_ready
+doctor=${mapfile[$T/doctor.json]-}
+integer shell_ok=0 all_ok=0
+[[ $doctor =~ '"name": "shell",[[:space:]]+"status": "pass"' ]] && shell_ok=1
+[[ $doctor =~ '"ok": true' ]] && all_ok=1
+t_result 'doctor sees abx loaded in the shell' $shell_ok "got: $doctor"
+t_result 'doctor passes every check in a shell set up by abx setup' $all_ok "got: $doctor"
+
+# A shell started from the loaded one inherits _abx_gen without loading abx, so doctor run from
+# it cannot tell. The trailing : keeps zsh -c from replacing itself with abx.
+t_type 'zsh -fc "abx doctor --json >| $T/doctor-child.json; :"'$'\r'
+t_expect 'doctor runs in a child shell' 'zsh -fc "abx doctor --json >| $T/doctor-child.json; :"'
+t_ready
+doctor=${mapfile[$T/doctor-child.json]-}
+integer shell_skip=0
+[[ $doctor =~ '"name": "shell",[[:space:]]+"status": "skip"' ]] && shell_skip=1
+t_result 'doctor in a child shell does not claim abx is loaded there' $shell_skip "got: $doctor"
+
+# An upgrade that deletes the abx which built the cache: the next prompt rebuilds the cache with
+# the abx on PATH. First another copy builds it, and the shell reloads it at the next prompt.
+cache=$XDG_CACHE_HOME/abx/init.zsh
+cp -- $ABX_BIN $T/abx-old && $T/abx-old init zsh --output $cache || exit 1
+t_type 'true'$'\r'
+t_expect 'a command runs after another abx rebuilt the cache' 'true'
+t_ready
+rm -f -- $T/abx-old
+t_type 'true'$'\r'
+t_expect 'a command runs after the abx that built the cache is gone' 'true'
+t_ready
+integer rebuilt=0
+[[ $mapfile[$cache] == *" _abx_bin=${(qq)ABX_BIN}"* ]] && rebuilt=1
+t_result 'the next prompt rebuilds a cache whose abx is gone' $rebuilt \
+  "got: ${(M)${(f)mapfile[$cache]}:#*_abx_bin=*}"
 
 zpty -d abx
 print -r -- "1..$total"

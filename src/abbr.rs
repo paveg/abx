@@ -34,22 +34,33 @@ impl fmt::Display for KeyError {
     }
 }
 
+impl KeyError {
+    /// A fix for `raw`, the text that failed: the same text without the characters a key cannot
+    /// contain.
+    pub fn hint(&self, raw: &str) -> Option<String> {
+        let fixed: String = raw.chars().filter(|c| key_char(*c).is_ok()).collect();
+        (!fixed.is_empty()).then(|| format!("try {fixed:?} instead"))
+    }
+}
+
+fn key_char(c: char) -> Result<(), KeyError> {
+    if c.is_whitespace() {
+        Err(KeyError::Whitespace)
+    } else if c.is_control() {
+        Err(KeyError::Control)
+    } else if KEY_FORBIDDEN.contains(&c) {
+        Err(KeyError::Forbidden(c))
+    } else {
+        Ok(())
+    }
+}
+
 impl Key {
     pub fn parse(s: &str) -> Result<Key, KeyError> {
         if s.is_empty() {
             return Err(KeyError::Empty);
         }
-        for c in s.chars() {
-            if c.is_whitespace() {
-                return Err(KeyError::Whitespace);
-            }
-            if c.is_control() {
-                return Err(KeyError::Control);
-            }
-            if KEY_FORBIDDEN.contains(&c) {
-                return Err(KeyError::Forbidden(c));
-            }
-        }
+        s.chars().try_for_each(key_char)?;
         Ok(Key(s.to_owned()))
     }
 
@@ -115,6 +126,29 @@ impl fmt::Display for ExpansionError {
             ExpansionError::Nul => f.write_str("expansion contains a NUL character"),
             ExpansionError::MultipleCursors => {
                 f.write_str("expansion has more than one cursor marker '%'; write '%%' for a literal '%'")
+            }
+        }
+    }
+}
+
+impl ExpansionError {
+    /// A fix for `raw`, the text that failed. For two cursor markers: the text with every `%`
+    /// written as a literal `%%`.
+    pub fn hint(&self, raw: &str) -> Option<String> {
+        match self {
+            ExpansionError::Nul => None,
+            ExpansionError::MultipleCursors => {
+                let mut literal = String::with_capacity(raw.len() + 4);
+                let mut chars = raw.chars().peekable();
+                while let Some(c) = chars.next() {
+                    if c == '%' {
+                        chars.next_if_eq(&'%');
+                        literal.push_str("%%");
+                    } else {
+                        literal.push(c);
+                    }
+                }
+                Some(format!("if every % is a literal percent sign, write {literal:?}"))
             }
         }
     }
@@ -246,6 +280,18 @@ mod tests {
         for c in KEY_FORBIDDEN {
             assert_eq!(Key::parse(&format!("g{c}")), Err(KeyError::Forbidden(*c)));
         }
+    }
+
+    #[test]
+    fn errors_suggest_a_value_that_parses() {
+        let hint = |raw: &str| Key::parse(raw).unwrap_err().hint(raw).unwrap();
+        assert_eq!(hint("g s"), "try \"gs\" instead");
+        assert_eq!(hint("g|"), "try \"g\" instead");
+        assert_eq!(KeyError::Whitespace.hint(" "), None);
+        let raw = "date +%Y-%%m %d";
+        let hint = Expansion::parse(raw).unwrap_err().hint(raw).unwrap();
+        assert_eq!(hint, "if every % is a literal percent sign, write \"date +%%Y-%%m %%d\"");
+        assert_eq!(Expansion::parse("date +%%Y-%%m %%d").unwrap().text(), "date +%Y-%m %d");
     }
 
     #[test]

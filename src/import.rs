@@ -6,6 +6,8 @@
 //!
 //! Values are literal text: a `%` here is a percent sign, not a cursor marker.
 
+use std::collections::HashMap;
+
 use crate::abbr::{Expansion, Key, Scope};
 use crate::error::Error;
 
@@ -35,6 +37,14 @@ pub fn parse(format: Format, input: &str) -> Result<Vec<Imported>, Error> {
         }
     }
     Ok(out)
+}
+
+/// Keep the last definition of each key and scope, as the shell does, in input order.
+pub fn last_wins(items: Vec<Imported>) -> Vec<Imported> {
+    let last: HashMap<(Scope, &Key), usize> =
+        items.iter().enumerate().map(|(i, it)| ((it.scope, &it.key), i)).collect();
+    let keep: Vec<bool> = (0..items.len()).map(|i| last[&(items[i].scope, &items[i].key)] == i).collect();
+    items.into_iter().zip(keep).filter_map(|(it, k)| k.then_some(it)).collect()
 }
 
 /// One shell word after quote removal. `eq` is the byte offset of its first unquoted `=`.

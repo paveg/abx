@@ -24,7 +24,18 @@ abx does.
   its source code. `abx import zsh-abbr` is inferred from the format of user abbreviation files
   only.
 - **Idempotent edits.** Adding an identical abbreviation or removing a missing one succeeds
-  without writing. Config and cache writes are atomic renames.
+  without writing. Config and cache writes are atomic renames. `.zshrc` is edited in place, so
+  its mode, owner, hard links and symlinks stay. No write replaces a symlink: a write goes to the
+  end of the link chain, and a link into a missing directory is an error. `abx setup` plans every
+  step before it writes, and a second run changes nothing.
+- **JSON ignores presentation.** `--color`, `NO_COLOR` and whether stdout is a terminal change
+  human output only. `--json` output is the same bytes either way. Human rendering lives in
+  `src/ui.rs` and in the `*_human` functions.
+- **`_abx_gen` and `_abx_pid` stay exported.** The generated script exports `_abx_gen`, the
+  generation it was built from, and `_abx_pid`, the PID of the shell that sourced it, in the one
+  `typeset -gx` statement it already had. Every process that shell starts inherits both, so
+  `abx doctor` trusts them only when its parent process is that shell. Run from any other
+  process, such as `zsh -f` or vim's `:!`, the shell check is `skip`.
 
 ## Development
 
@@ -42,9 +53,13 @@ zsh -f bench/bench.zsh target/release/abx
 | `src/abbr.rs` | Domain types and the `%` cursor syntax. |
 | `src/config.rs` | Config path, TOML parsing with line numbers, format-preserving edits, atomic writes. |
 | `src/line.rs` | Word split, command position, quote detection, and `expand`. |
-| `src/zsh.rs` | Quoting, the generated script, the loader. |
+| `src/error.rs` | Every user-facing error, its JSON code, its file location (`Snippet`) and its hint. |
+| `src/zsh.rs` | Quoting, the generated script, the loader, the cache path. |
 | `src/import.rs` | zsh-abbr and `alias` importers. |
-| `src/main.rs` | CLI and JSON output. |
+| `src/setup.rs` | `abx setup` and `abx doctor`. |
+| `src/zshrc.rs` | Reading `.zshrc`: the loader block, where abx loads, and lines that rebind its keys. |
+| `src/ui.rs` | Color, status marks, the error renderer, and the guide that bare `abx` prints. |
+| `src/main.rs` | CLI, JSON output, and human output for `ls` and edits. |
 | `tests/cli.rs` | Tests that run the binary. |
 | `tests/e2e/run.zsh` | zpty tests that type into a real interactive zsh. |
 
@@ -56,14 +71,15 @@ deserializes into the same type, so the schema and the parser cannot disagree.
 ## CLI contract
 
 Pass `--json` to any command. stdout then holds exactly one JSON document, on success and on
-failure. Object keys may come in any order. Arrays are ordered as stated below.
+failure. Object keys may come in any order. Arrays are ordered as stated below. `--color` has no
+effect on JSON. `abx --json` with no command is a usage error.
 
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Success. Includes `expand` with no expansion and `check` with warnings. |
-| 1 | User or config error. The JSON is an error object. |
+| 0 | Success. Includes `expand` with no expansion, `check` with warnings, and `doctor` with warnings. |
+| 1 | User or config error, and the JSON is an error object. Or a `doctor` check failed, and the JSON is the doctor report. |
 | 2 | Usage error from argument parsing. With `--json`, the error code is `usage`. |
 
 ### Error object
@@ -79,6 +95,7 @@ failure. Object keys may come in any order. Arrays are ordered as stated below.
 | --- | --- |
 | `usage` | Bad arguments. |
 | `no_config_path` | No `ABX_CONFIG`, `XDG_CONFIG_HOME` or `HOME`. |
+| `no_zshrc_path` | `abx setup` found neither `ZDOTDIR` nor `HOME`. |
 | `io` | A file could not be read or written. |
 | `config_syntax` | The config is not valid TOML or has an unknown field. |
 | `config_invalid` | Bad key, bad expansion, or duplicate key in one scope. |
@@ -141,6 +158,51 @@ key, and `shadows_command` comes before `duplicate_across_scopes` for the same k
 
 Without `--json`, `--output` prints nothing on success. On a config error it marks an existing
 cache as fresh, so the precmd hook reports the error once and keeps the last good abbreviations.
+
+### `setup`
+
+```json
+{"config": {"path": "/path/config.toml", "change": "created"}, "zshrc": {"path": "/home/me/.zshrc", "loader": "added"}, "block": "# >>> abx >>>\n...# <<< abx <<<\n", "zsh_abbr": {"path": "/home/me/.config/zsh-abbr/user-abbreviations", "abbreviations": 14, "new": 12, "conflicts": 1}}
+```
+
+- `config.change` is `created` (the file was missing and now holds commented examples) or
+  `unchanged`.
+- `zshrc.path` is `${ZDOTDIR:-$HOME}/.zshrc`. `zshrc.loader` is `present` (it already loads abx,
+  through the marker block or a line that runs `abx init zsh`), `missing` (no loader and no
+  `--write`), `added` or `updated` (`--write` replaced an older or commented-out marker block).
+  Comments never count as a loader, nor does an `alias` that names `abx init zsh`, and a marker
+  block counts only when a line in it is not a comment.
+- `block` is the text that `--write` adds: the loader between `# >>> abx >>>` and
+  `# <<< abx <<<`.
+- `zsh_abbr` is `null` when `${ABBR_USER_ABBREVIATIONS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/zsh-abbr/user-abbreviations}`
+  does not exist. Otherwise it counts what `abx import zsh-abbr` would do, without writing:
+  `abbreviations` after a later line replaces an earlier one, `new` keys, and `conflicts` with a
+  different expansion in abx. When the file cannot be read or parsed, it holds `path` and
+  `error`, an error object, and setup still succeeds.
+
+### `doctor`
+
+```json
+{"ok": false, "checks": [{"name": "config", "status": "pass", "message": "..."}, {"name": "shell", "status": "fail", "message": "abx is not loaded in this shell", "hint": "open a new zsh with `exec zsh`"}]}
+```
+
+`ok` is false when any check has `status: "fail"`, and then the exit code is 1. A file that
+cannot be read fails its own check, and doctor still prints every check. `status` is
+`pass`, `warn`, `fail` or `skip`. `hint` appears when there is a next step. Checks come in this
+order. `commands` and `scopes` appear once as `pass` or once per warning, and not at all when the
+config does not parse. `bindings` appears only when `.zshrc` loads abx, and
+`syntax_highlighting` only when it warns.
+
+| `name` | Fails or warns when |
+| --- | --- |
+| `config` | Fail: the config does not parse. Warn: the file does not exist. |
+| `cache` | Fail: `${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh` is missing or unreadable, or its generation differs from the script this config and the `abx` binary the cache records would write. The hint says whether the precmd hook rebuilds it at the next prompt. Skip: the config does not parse, or another version of abx built the cache and still exists. |
+| `zshrc` | Fail: `${ZDOTDIR:-$HOME}/.zshrc` cannot be read or does not load abx. Warn instead, with no hint, when it has no loader but doctor runs in a shell that loaded abx: a file it sources may load abx. |
+| `shell` | Fail: `_abx_gen` is not in the environment. Skip: `_abx_pid` is not doctor's parent process, so doctor cannot tell. Warn: `_abx_gen` differs from the cache's generation. |
+| `commands` | Warn, once per key: a command abbreviation hides a program on `PATH`. |
+| `scopes` | Warn, once per key: the key is in both scopes. |
+| `bindings` | Warn: a command on a `.zshrc` line after the loader, such as `[[ -o interactive ]] && bindkey ' ' magic-space`, binds or removes Space, `;`, `\|` or `&` in `main`, `emacs` or `viins`, or loads oh-my-zsh. |
+| `syntax_highlighting` | Warn: a `.zshrc` line before the loader loads zsh-syntax-highlighting, which must load after abx's widgets. |
 
 ### `schema`
 
