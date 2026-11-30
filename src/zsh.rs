@@ -175,7 +175,8 @@ const PEEK: &str = r##"    if [[ $1 == peek ]]; then
 
 /// Placed in `_abx_expand` when `highlight_expanded` is on. `@STYLE@` is the style.
 const MARK_EXPANDED: &str = r##"    if [[ $1 == key ]]; then
-      region_highlight=("${(@)region_highlight:#*memo=abx}" "${#pre} $(( ${#pre} + ${#v} + ${#r} )) @STYLE@ memo=abx")
+      # Applied by _abx_redraw: zle stretches a region whose end is where the key gets inserted.
+      _abx_mark="${#pre} $(( ${#pre} + ${#v} + ${#r} )) @STYLE@ memo=abx"
       _abx_hl=1 _abx_hl_keep=1
     fi
 "##;
@@ -186,9 +187,11 @@ const REDRAW: &str = r##"
   # Before each redraw: keep a fresh expansion's highlight for this redraw only, then replace
   # abx's region_highlight entries.
   typeset -gi _abx_hl _abx_hl_keep
+  typeset -g _abx_mark
   _abx_redraw() {
     emulate -L zsh
     if (( _abx_hl_keep )); then
+      region_highlight=("${(@)region_highlight:#*memo=abx}" "$_abx_mark")
       _abx_hl_keep=0
       return 0
     fi
@@ -534,7 +537,7 @@ mod tests {
 
         let expanded = script(&sample(), &options("[options]\nhighlight_expanded = true\n"), None);
         assert!(expanded.contains("add-zle-hook-widget line-pre-redraw _abx_redraw"));
-        assert!(expanded.contains(")) bold memo=abx\")"));
+        assert!(expanded.contains(")) bold memo=abx\"\n"));
         assert!(expanded.contains("if [[ $1 == key ]]; then"));
         assert!(!expanded.contains("_abx_expand peek"));
         assert_ne!(pending.lines().next(), expanded.lines().next(), "options change the generation");
