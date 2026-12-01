@@ -10,7 +10,7 @@
   setopt no_hash_dirs
   whence -p abx >/dev/null && return
   local dir=${${(%):-%x}:A:h}
-  if [[ -x $dir/abx ]]; then
+  if [[ -f $dir/abx && -x $dir/abx ]]; then
     path+=($dir)
   else
     print -ru2 -- 'abx: abx is not on PATH; see https://github.com/paveg/abx#install'
