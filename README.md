@@ -281,7 +281,8 @@ that expand them.
   looks it up in one or two arrays. Only on a match does it check command position and ask zsh's
   lexer whether the word is inside a quote. No process starts.
 - **Startup.** The loader sources a cached script of about 9 KB for 100 abbreviations and copies
-  the main keymap. It runs `abx` only when the cache does not exist.
+  the main keymap. It runs `abx` only when the cache does not exist, or when an abx from before
+  the `precmd` hook below wrote it.
 - **Reload.** Before each prompt, the first one included, a `precmd` hook stats two files: the
   `abx` that the shell finds on `PATH`, and the config that abx reads, through an exported
   `ABX_CONFIG` or `XDG_CONFIG_HOME` or else `~/.config`. It compares their inode, size, mode,
@@ -330,6 +331,9 @@ Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
 - A version manager's shim, such as one from mise or asdf, stays the same file when you switch
   versions, so the hook does not notice the switch. Run
   `abx init zsh --output "${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh"` after one.
+- A `.zshrc` loader from an older abx keeps the cache that abx wrote, and that cache's hook
+  compares modification times, which can miss a Nix upgrade. `abx doctor` reports such a cache.
+  Run the command it gives once; `abx setup --write` updates a loader that setup added.
 - The hook needs the `zsh/stat` module, which zsh ships. Without it, the hook rebuilds nothing:
   run the command above, and every open shell loads the new cache at its next prompt.
 - Shells that read different configs, through different `ABX_CONFIG` values, share one cache

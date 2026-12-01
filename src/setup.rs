@@ -285,7 +285,12 @@ fn check_cache(config: &Config, cache: &Path) -> (Check, Option<String>) {
     };
     let have = zsh::generation(&script).unwrap_or_default().to_owned();
     let identity = zsh::identity(&bin, &config.path);
-    if zsh::recorded_identity(&script) != Some(identity.as_str()) {
+    let Some(recorded) = zsh::recorded_identity(&script) else {
+        // Its hook may never rebuild it: an older .zshrc loader sources it as it is.
+        let message = format!("{} was built by an older abx", cache.display());
+        return (Check::new("cache", Status::Fail, message, Some(format!("run `{rebuild}`"))), None);
+    };
+    if recorded != identity {
         let hint = if on_path.is_some() {
             format!("run `{rebuild}`; a new shell also rebuilds it at its first prompt")
         } else {

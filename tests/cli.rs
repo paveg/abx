@@ -986,6 +986,15 @@ fn doctor_judges_the_cache_by_the_abx_on_path_and_the_config() {
     assert_eq!(check["status"], "fail", "with no abx on PATH, the running one counts: {check}");
     assert_eq!(check["hint"], format!("run `{} init zsh --output {}`", test_bin.display(), cache.display()));
 
+    // A cache from an abx before the identity check, which an older .zshrc loader keeps.
+    let script = fs::read_to_string(&cache).unwrap();
+    fs::write(&cache, format!("# abx {}\n", &script[6..22])).unwrap();
+    let check = cache_check(&installed);
+    assert_eq!(check["message"], format!("{} was built by an older abx", cache.display()));
+    assert_eq!(check["hint"], format!("run `abx init zsh --output {}`", cache.display()));
+    build(&installed);
+    assert_eq!(cache_check(&installed)["status"], "pass");
+
     // A config edited in place in the same second, at the same size, keeps its identity, so the
     // precmd hook cannot see it. Here the cache claims another generation for the same identity.
     let script = fs::read_to_string(&cache).unwrap();

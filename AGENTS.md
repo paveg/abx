@@ -31,6 +31,10 @@ abx does.
 - **JSON ignores presentation.** `--color`, `NO_COLOR` and whether stdout is a terminal change
   human output only. `--json` output is the same bytes either way. Human rendering lives in
   `src/ui.rs` and in the `*_human` functions.
+- **The loader replaces an older cache.** A cache without `_abx_id` comes from an abx before the
+  identity check, and its hook misses a Nix upgrade. `LOADER` rebuilds it at startup, unless the
+  `abx` on `PATH` resolves to the `_abx_bin` that built it, which would write the same kind of
+  cache again at every startup. Any later cache format must keep setting `_abx_id`.
 - **The plugin ends with the loader.** `abx.plugin.zsh` ends with `LOADER` from `src/zsh.rs`,
   byte for byte, and `tests/cli.rs` fails otherwise. Change the loader there, then copy it.
 - **The hook and `zsh::identity` write the same identity.** `_abx_sync` (`SYNC` in
@@ -254,7 +258,7 @@ config does not parse. `bindings` appears only when `.zshrc` loads abx, and
 | `name` | Fails or warns when |
 | --- | --- |
 | `config` | Fail: the config does not parse. Warn: the file does not exist. |
-| `cache` | Fail: `${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh` is missing or unreadable; or the identity on its first line differs from that of the `abx` the shell runs (as `init --output` picks it, else the running binary) and the config, the same comparison the precmd hook makes; or, when doctor runs as the `abx` on `PATH`, its generation differs from the script this config would make. The hint gives the `abx init zsh --output` command, which makes the check pass. Skip: the config does not parse. |
+| `cache` | Fail: `${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh` is missing or unreadable; or an older abx built it, with no identity on its first line; or the identity on its first line differs from that of the `abx` the shell runs (as `init --output` picks it, else the running binary) and the config, the same comparison the precmd hook makes; or, when doctor runs as the `abx` on `PATH`, its generation differs from the script this config would make. The hint gives the `abx init zsh --output` command, which makes the check pass. Skip: the config does not parse. |
 | `zshrc` | Fail: `${ZDOTDIR:-$HOME}/.zshrc` cannot be read or does not load abx. Warn instead, with no hint, when it has no loader but doctor runs in a shell that loaded abx: a file it sources may load abx. |
 | `shell` | Fail: `_abx_gen` is not in the environment. Skip: `_abx_pid` is not doctor's parent process, so doctor cannot tell. Warn: `_abx_gen` differs from the cache's generation. |
 | `commands` | Warn, once per key: a command abbreviation hides a program on `PATH`. |

@@ -446,17 +446,15 @@ t_zsh 'p; zmodload -F zsh/files b:zf_mv; zf_mv $HOME/../spare/abx $HOME/../bin1/
 t_sync 'doctor in a shell that hashed abx agrees with its hook, before and after rehash' \
   '0:git status 0:git status pass 1:git status pass'
 
-# abx init --output, run by hand as the README says after a shim switch, reaches an open shell
-# at its next prompt. To change the script but not the identity, the config is rewritten in
-# place at the same size within the second of its last write, a change the hook cannot see.
+# A cache rebuilt for the same abx and config by another process, as `abx init --output` run by
+# hand after a shim switch does, reaches an open shell at its next prompt. To get another script
+# for the same files without timing, this one is the cache with its expansion and generation
+# changed, renamed over it.
 t_home manual
-t_zsh 'zmodload zsh/datetime; while (( EPOCHREALTIME % 1 > 0.3 )); do :; done
-  print -r -- $'\''[[abbr]]\nkey = "gs"\nexpand = "git status"'\'' >| ~/.config/abx/config.toml
-  abx init zsh --output $_abx_cache; source $_abx_cache; p
-  print -r -- $'\''[[abbr]]\nkey = "gs"\nexpand = "git switch"'\'' >| ~/.config/abx/config.toml; p
-  abx init zsh --output $_abx_cache; p; p'
-t_sync 'a cache rebuilt by hand reaches an open shell at its next prompt' \
-  '1:git status 1:git status 2:git switch 2:git switch '
+t_zsh 'p; local s=$(<$_abx_cache); s=${${s//$_abx_gen/0123456789abcdef}//git status/git switch}
+  print -r -- $s >| $_abx_cache.new; zmodload -F zsh/files b:zf_mv; zf_mv -f $_abx_cache.new $_abx_cache; p; p'
+t_sync 'a cache rebuilt elsewhere for the same files reaches an open shell at its next prompt' \
+  '0:git status 1:git switch 1:git switch '
 
 t_home nostat
 t_zsh 'typeset -gi _abx_stat=0; p
@@ -464,6 +462,21 @@ t_zsh 'typeset -gi _abx_stat=0; p
   abx init zsh --output $_abx_cache; p; p'
 t_sync 'without zsh/stat, the hook rebuilds nothing but loads a cache rebuilt by hand' \
   '0:git status 0:git status 1:git switch 1:git switch '
+
+# A cache from an abx before the identity check: its hook compares modification times, which
+# miss a Nix upgrade, so the loader replaces it, unless the abx on PATH built it, as after a
+# rollback to that abx.
+t_home older-cache
+# older BIN: what such a cache sets, with BIN as the abx that built it, and a hook that does nothing.
+older() {
+  print -r -- "# abx 0123456789abcdef"$'\n'"typeset -gA _abx_cmd=(gs old)"$'\n'"typeset -g _abx_bin=${(q)1} _abx_cache=${(q)H}/.cache/abx/init.zsh"$'\n'"_abx_sync() { }"
+}
+mkdir -p $H/.cache/abx && older /elsewhere/abx >| $H/.cache/abx/init.zsh || exit 1
+t_zsh 'p; print -rn -- ${+_abx_id}'
+t_sync 'the loader replaces a cache that an older abx built' '0:git status 1'
+older ${S:A}/bin/abx >| $H/.cache/abx/init.zsh || exit 1
+t_zsh 'p; print -rn -- ${+_abx_id}'
+t_sync 'and keeps one that the abx on PATH built, as after a rollback' '0:old 0'
 
 t_home gone
 t_zsh 'zmodload -F zsh/files b:zf_rm; zf_rm $HOME/../bin/abx; p; p; _abx_sync; print -rn -- $?'

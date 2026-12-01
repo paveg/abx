@@ -47,13 +47,20 @@ pub struct Sync<'a> {
 
 /// The `.zshrc` snippet. It sources the cache and runs abx only when the cache is missing; the
 /// cached script's precmd hook handles a config that changed since.
+///
+/// A cache from an abx before the identity check sets no `_abx_id`, and its hook compares
+/// modification times, which miss a Nix upgrade. The loader replaces it, unless the abx on PATH
+/// is the one that built it (`_abx_bin`), as after a rollback: then rebuilding would only write
+/// the same kind of cache again, at every startup.
 pub const LOADER: &str = r##"# abx: fish-style abbreviations. Sources the cached script and runs abx only
-# when the cache is missing; the script regenerates itself when the config changes.
+# when the cache is missing or older; the script regenerates itself when the config changes.
 () {
-  emulate -L zsh
-  local cache=${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh
+  emulate -L zsh -o no_hash_dirs -o no_nomatch
+  local cache=${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh exe==abx
   [[ -r $cache ]] || abx init zsh --output $cache || return
   source $cache
+  (( ${+_abx_id} )) || [[ $exe == '=abx' || $exe:A == ${_abx_bin-} ]] ||
+    { abx init zsh --output $cache && source $cache }
 }
 "##;
 
