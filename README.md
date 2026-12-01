@@ -221,11 +221,11 @@ A command abbreviation expands only in command position: at the start of the lin
 abbreviation expands in any position. When a key is in both scopes, the command abbreviation
 wins in command position and the global one wins elsewhere.
 
-Either scope expands only when the word ends at the cursor, with nothing or whitespace to its
-right, and only at the primary prompt. Moving the cursor back with Ctrl+A to type in front of a
-word leaves it alone, and so does a continuation line, such as the body of a heredoc, a line inside an
-open quote or the line after a trailing `\` or `|`, and `vared`. There a trigger key runs what it
-ran before abx loaded.
+Either scope expands only when the word ends at the cursor, with nothing or whitespace to its right,
+and only at the primary prompt. Moving the cursor back with Ctrl+A to type in front of a word leaves
+it alone, and so does a continuation line, such as the body of a heredoc, a line inside an open
+quote or the line after a trailing `\` or `|`, and `vared`. There a trigger key runs what it ran
+before abx loaded.
 
 ### Options
 
