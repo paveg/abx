@@ -311,13 +311,20 @@ const UNHOOK: &str = r##"
 
 /// The precmd hook, installed only in a script written to a cache. Before each prompt, the first
 /// one included, it compares the abx that running `abx` would run and the config that abx would
-/// read with the files the script was built from, as [`identity`] records them. If they differ,
-/// it sources the cache when another shell has already rebuilt it for them, else rebuilds it
-/// first. A failed rebuild is not retried until a file changes again (`_abx_tried`). When nothing
-/// changed, this is a PATH lookup and two stat calls.
+/// read with the files the script was built from, as [`identity`] records them, and the cache file
+/// with the one it last saw (`_abx_cid`). When nothing changed, this is a PATH lookup and three
+/// stat calls. Otherwise it reads the cache's first line and:
 ///
-/// - zsh/stat loads at the first prompt, not when the script is sourced; without it, nothing is
-///   checked. `no_hash_dirs` keeps `=abx` from hashing every PATH directory.
+/// - sources the cache when it was built for these files and is not the script this shell runs,
+///   as after another shell or `abx init --output` rebuilt it;
+/// - rebuilds it with that abx and sources it, when it was built for other files and the abx or the
+///   config changed since this shell loaded its script. A failed rebuild is not retried until a
+///   file changes again (`_abx_tried`);
+/// - else keeps the script this shell runs: another shell rebuilt the cache for its own config.
+///
+/// - zsh/stat loads at the first prompt, not when the script is sourced. Without it, the hook
+///   only sources a cache whose generation differs from the one this shell runs.
+///   `no_hash_dirs` keeps `=abx` from hashing every PATH directory.
 /// - `=abx` is the file typing `abx` runs, a wrapper, a shim or a hashed path included. The hook
 ///   exports it as `_abx_exe`, which `abx init --output` records and `abx doctor` checks when this
 ///   shell started them, so all three compare the same file. Passing it in the environment rather
@@ -325,28 +332,44 @@ const UNHOOK: &str = r##"
 /// - abx reads only exported variables, so only exported ones count. A relative `ABX_CONFIG`
 ///   names a file in the directory where the shell loaded abx (`_abx_pwd`).
 /// - The identity takes every zstat field but the access time and the block counts, which change
-///   on their own; [`file_id`] writes the same fields.
+///   on their own; [`file_id`] writes the same fields. For the cache, the inode is enough: every
+///   write is a new file renamed over the old one. The first prompt takes the cache as the shell
+///   loaded it.
 ///
 /// Comments stay here, not in the script: zsh lexes them at every startup, about 1.3 µs a line.
 const SYNC: &str = r##"
   _abx_sync() {
     emulate -L zsh -o no_hash_dirs -o no_nomatch
     (( ${+_abx_stat} )) || { zmodload -F zsh/stat b:zstat 2>/dev/null; typeset -gi _abx_stat=$(( ! $? )) }
-    local exe==abx c=$HOME/.config/abx/config.toml id head
-    (( _abx_stat )) && [[ $exe != '=abx' ]] || return 0
+    local exe==abx c=$HOME/.config/abx/config.toml id cid=- head
+    [[ $exe != '=abx' ]] || return 0
     [[ $exe == $_abx_exe ]] || typeset -gx _abx_exe=$exe
     if [[ ${(t)ABX_CONFIG} == *export* && -n $ABX_CONFIG ]]; then
       c=$ABX_CONFIG; [[ $c == /* ]] || c=$_abx_pwd/$c
     elif [[ ${(t)XDG_CONFIG_HOME} == *export* && $XDG_CONFIG_HOME == /* ]]; then
       c=$XDG_CONFIG_HOME/abx/config.toml
     fi
+    if (( ! _abx_stat )); then
+      { IFS= read -r head <$_abx_cache; } 2>/dev/null
+      [[ -z $head || $head == "# abx $_abx_gen"(| *) ]] || source $_abx_cache
+      return 0
+    fi
     builtin zstat -A _abx_st -- $exe || return 0
     id="${(j: :)_abx_st[1,8]} ${(j: :)_abx_st[10,11]}"
     [[ -e $c ]] && builtin zstat -A _abx_st -- $c && id+=" ${(j: :)_abx_st[1,8]} ${(j: :)_abx_st[10,11]}" || id+=' -'
-    [[ $id == ($_abx_id|$_abx_tried) ]] && return 0
-    typeset -g _abx_tried=$id
+    [[ -e $_abx_cache ]] && builtin zstat -A _abx_st +inode -- $_abx_cache && cid=$_abx_st
+    [[ $id == ($_abx_id|$_abx_tried) && $cid == ${_abx_cid:=$cid} ]] && return 0
+    typeset -g _abx_cid=$cid
     { IFS= read -r head <$_abx_cache; } 2>/dev/null
-    [[ $head == "# abx "*" $id" ]] || ABX_CONFIG=$c $exe init zsh --output $_abx_cache || return 0
+    if [[ $head == "# abx $_abx_gen $id" ]]; then
+      _abx_id=$id
+      return 0
+    elif [[ $head != "# abx "*" $id" ]]; then
+      [[ $id == ($_abx_id|$_abx_tried) ]] && return 0
+      typeset -g _abx_tried=$id
+      ABX_CONFIG=$c $exe init zsh --output $_abx_cache || return 0
+      builtin zstat -A _abx_st +inode -- $_abx_cache && _abx_cid=$_abx_st
+    fi
     source $_abx_cache
   }
   (( ${precmd_functions[(Ie)_abx_sync]} )) || precmd_functions+=(_abx_sync)

@@ -5,7 +5,7 @@
 #
 # (a) _abx_expand per call, 100 abbreviations loaded, minus the cost of the empty loop.
 #     This is the work abx adds to a Space, ; | & or Enter keypress.
-# (b) _abx_sync per prompt when nothing changed: a PATH lookup for abx and two stat calls.
+# (b) _abx_sync per prompt when nothing changed: a PATH lookup for abx and three stat calls.
 # (c) Added startup: `zsh -i -c exit` with the cached loader in .zshrc versus an empty .zshrc.
 # (d) With both [options] highlights on: the zle-line-pre-redraw hook per redraw, and a trigger
 #     key that expands and marks the expansion.

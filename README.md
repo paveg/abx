@@ -287,9 +287,10 @@ that expand them.
   When anything differs, because you edited, created, removed or replaced the config, upgraded
   or moved `abx`, or exported another `ABX_CONFIG`, the hook runs that `abx` once to rebuild the
   cache, or only sources it when another shell has already rebuilt it. Every open shell then
-  sources the new cache at its next prompt. A rebuild that fails, for example on a config error,
-  prints the error once and keeps the last good abbreviations until a file changes again. When
-  nothing changed, the hook costs a `PATH` lookup and two `stat` calls, and starts no process.
+  sources the new cache at its next prompt, and so it does after you rebuild the cache with
+  `abx init zsh --output`. A rebuild that fails, for example on a config error, prints the error
+  once and keeps the last good abbreviations until a file changes again. When nothing changed,
+  the hook costs a `PATH` lookup and three `stat` calls, and starts no process.
 
 | Key | Effect |
 | --- | --- |
@@ -326,8 +327,8 @@ Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
 - A version manager's shim, such as one from mise or asdf, stays the same file when you switch
   versions, so the hook does not notice the switch. Run
   `abx init zsh --output "${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh"` after one.
-- The hook needs the `zsh/stat` module, which zsh ships. Without it, the hook checks nothing and
-  the cache changes only when you run the command above.
+- The hook needs the `zsh/stat` module, which zsh ships. Without it, the hook rebuilds nothing:
+  run the command above, and every open shell loads the new cache at its next prompt.
 - Shells that read different configs, through different `ABX_CONFIG` values, share one cache
   file. A new shell whose config is not the one the cache was last built for rebuilds it at its
   first prompt. Give each its own `XDG_CACHE_HOME` to avoid that.

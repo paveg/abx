@@ -38,7 +38,7 @@ abx does.
   `PATH` and the config, with `-` for a missing file. The cache records it on line 1,
   `# abx <generation> <identity>`, and in `_abx_id`, outside the generation's hash. `abx doctor`
   compares the same string. A change to one side needs the same change to the other and a case
-  in `tests/e2e/run.zsh`. The hook's fast path is a `PATH` lookup and two `zstat` calls: keep
+  in `tests/e2e/run.zsh`. The hook's fast path is a `PATH` lookup and three `zstat` calls, the third for the cache's inode: keep
   any new work behind the identity comparison, and keep comments out of the emitted script,
   which zsh parses at every startup.
 - **`_abx_gen`, `_abx_pid` and `_abx_exe` stay exported.** The generated script exports `_abx_gen`, the

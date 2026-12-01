@@ -446,6 +446,25 @@ t_zsh 'p; zmodload -F zsh/files b:zf_mv; zf_mv $HOME/../spare/abx $HOME/../bin1/
 t_sync 'doctor in a shell that hashed abx agrees with its hook, before and after rehash' \
   '0:git status 0:git status pass 1:git status pass'
 
+# abx init --output, run by hand as the README says after a shim switch, reaches an open shell
+# at its next prompt. To change the script but not the identity, the config is rewritten in
+# place at the same size within the second of its last write, a change the hook cannot see.
+t_home manual
+t_zsh 'zmodload zsh/datetime; while (( EPOCHREALTIME % 1 > 0.3 )); do :; done
+  print -r -- $'\''[[abbr]]\nkey = "gs"\nexpand = "git status"'\'' >| ~/.config/abx/config.toml
+  abx init zsh --output $_abx_cache; source $_abx_cache; p
+  print -r -- $'\''[[abbr]]\nkey = "gs"\nexpand = "git switch"'\'' >| ~/.config/abx/config.toml; p
+  abx init zsh --output $_abx_cache; p; p'
+t_sync 'a cache rebuilt by hand reaches an open shell at its next prompt' \
+  '1:git status 1:git status 2:git switch 2:git switch '
+
+t_home nostat
+t_zsh 'typeset -gi _abx_stat=0; p
+  print -r -- $'\''[[abbr]]\nkey = "gs"\nexpand = "git switch"'\'' >| ~/.config/abx/config.toml; p
+  abx init zsh --output $_abx_cache; p; p'
+t_sync 'without zsh/stat, the hook rebuilds nothing but loads a cache rebuilt by hand' \
+  '0:git status 0:git status 1:git switch 1:git switch '
+
 t_home gone
 t_zsh 'zmodload -F zsh/files b:zf_rm; zf_rm $HOME/../bin/abx; p; p; _abx_sync; print -rn -- $?'
 t_sync 'with no abx left, the precmd hook prints nothing, returns 0 and keeps the abbreviations' \
