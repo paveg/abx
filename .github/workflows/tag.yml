@@ -1,0 +1,41 @@
+name: tag
+
+# Merging a change to the Cargo.toml version tags that commit and starts the release.
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+
+permissions:
+  contents: write  # push the tag
+  actions: write   # start release.yml
+
+concurrency:
+  group: tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+      - name: Tag a new version and start the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          tag="v$(cargo pkgid --offline | sed 's/.*[#@]//')"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "$tag exists; the version did not change"
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            tag -a "$tag" -m "abx $tag" "$SHA"
+          git push origin "$tag"
+          # A tag pushed with GITHUB_TOKEN starts no workflow, so start the release on the tag.
+          # The run's ref is the tag, which the tap's attestation check requires.
+          gh workflow run release.yml --ref "$tag"

@@ -3,6 +3,8 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # tag.yml starts it on the tag it pushed, since a tag pushed with GITHUB_TOKEN triggers nothing.
+  workflow_dispatch:
 
 permissions:
   contents: write      # create the release and attach files to it
@@ -20,7 +22,12 @@ jobs:
       - name: Check that the tag matches Cargo.toml
         env:
           TAG: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
+          if [ "$REF_TYPE" != tag ]; then
+            echo "::error::run this workflow on a tag, not $TAG"
+            exit 1
+          fi
           version=$(cargo pkgid --offline | sed 's/.*[#@]//')
           if [ "$TAG" != "v$version" ]; then
             echo "::error::tag $TAG does not match version $version in Cargo.toml"

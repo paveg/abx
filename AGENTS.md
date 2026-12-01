@@ -88,14 +88,15 @@ goreleaser release --snapshot --clean   # needs zig and cargo-zigbuild; writes d
 
 ## Release
 
-1. Set `version` in `Cargo.toml` to `X.Y.Z`, run `cargo build` to update `Cargo.lock`, and
-   merge the change to `main`.
-2. Tag the merge commit on `main` and push the tag:
+Open a PR that sets `version` in `Cargo.toml` to `X.Y.Z` and runs `cargo build` to update
+`Cargo.lock`. When it merges, `.github/workflows/tag.yml` tags the merge commit `vX.Y.Z` and
+starts `release.yml` on that tag. Nothing else is needed; a merge that leaves the version
+unchanged tags nothing. A tag pushed by hand also starts `release.yml`.
 
-   ```sh
-   git tag vX.Y.Z
-   git push origin vX.Y.Z
-   ```
+The release notes are the changelog: GoReleaser groups the commits since the previous tag by
+their conventional-commit type (Features, Bug fixes, Performance, Other changes) and leaves out
+`chore`, `ci`, `docs`, `style` and `test`. Write PR titles accordingly, since squash merges use
+them as the commit subject.
 
 `.github/workflows/release.yml` stops when the tag is not `v` followed by the `Cargo.toml`
 version, because `abx --version` prints that version. Otherwise GoReleaser builds static Linux
