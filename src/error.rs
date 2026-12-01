@@ -184,7 +184,7 @@ impl Error {
                     .to_owned(),
             ),
             Error::ConfigInStore { .. } => Some(
-                "home-manager writes it from programs.abx.settings: change the abbreviations there, or remove settings and open a new shell to keep a config that abx edits"
+                "home-manager links it from programs.abx.settings or programs.abx.configFile: change it there, or set configFile to config.lib.file.mkOutOfStoreSymlink with a file outside the store, which abx edits"
                     .to_owned(),
             ),
             Error::InvalidKey { input, error } => error.hint(input),

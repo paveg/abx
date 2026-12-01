@@ -155,7 +155,7 @@ effect on JSON. `abx --json` with no command is a usage error.
 | `config_syntax` | The config is not valid TOML or has an unknown field. |
 | `config_invalid` | Bad key, bad expansion, or duplicate key in one scope. |
 | `config_unsupported` | An edit needs `[[abbr]]` tables, but the file uses another form. |
-| `config_in_store` | An edit or `setup` would write a config that is, or links to, a file in the Nix store (`$NIX_STORE_DIR` or `/nix/store`), such as one home-manager writes from `programs.abx.settings`. |
+| `config_in_store` | An edit or `setup` would write a config that is, or links to, a file in the Nix store (`$NIX_STORE_DIR` or `/nix/store`), such as one home-manager links from `programs.abx.settings` or a `programs.abx.configFile` in the store. |
 | `invalid_key` | A `KEY` argument breaks the key rules. |
 | `invalid_expansion` | An `EXPANSION` argument has two cursor markers or a NUL. |
 | `conflict` | The key exists with a different expansion and `--force` was not given. |

@@ -1108,7 +1108,12 @@ fn add_and_rm_refuse_a_config_in_the_nix_store() {
     assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["error"]["code"], "config_in_store");
     let out = run(&["rm", "gs"]);
     let err = String::from_utf8(out.stderr).unwrap();
-    assert!(err.contains("links into the Nix store") && err.contains("programs.abx.settings"), "{err}");
+    assert!(
+        err.contains("links into the Nix store")
+            && err.contains("programs.abx.settings")
+            && err.contains("mkOutOfStoreSymlink"),
+        "{err}"
+    );
     assert!(
         run(&["--json", "add", "gs", "git status"]).status.success(),
         "an identical abbreviation writes nothing"
