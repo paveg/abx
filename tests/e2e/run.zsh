@@ -479,6 +479,19 @@ ok=0
 [[ $t_out == '0:git status 0:git status 0:git status ' && ${#lines} == 1 ]] && ok=1
 t_result 'a bad config is reported at one prompt, not every prompt, and the abbreviations stay' $ok $t_desc
 
+t_home bad-shells
+t_zsh true
+print -r -- 'not toml [' >| $H/.config/abx/config.toml
+t_zsh 'p'
+lines=(${(M)${(f)t_err}:#*config.toml:1:*})
+t_zsh 'p; p'
+ok=0
+[[ ${#lines} == 1 && $t_out == '0:git status 0:git status ' && -z $t_err ]] && ok=1
+t_result 'a failed rebuild is reported in one shell, and later shells do not retry it' $ok $t_desc
+print -r -- $'[[abbr]]\nkey = "gs"\nexpand = "git stash list"' >| $H/.config/abx/config.toml
+t_zsh 'p'
+t_sync 'and the next change is rebuilt' '1:git stash list '
+
 t_home future
 touch -t 209901010000 $S/bin/abx $H/.config/abx/config.toml || exit 1
 t_zsh 'p; p'

@@ -208,8 +208,9 @@ key, and `shadows_command` comes before `duplicate_across_scopes` for the same k
 | `--print-loader` | `{"loader": "..."}` |
 
 Without `--json`, `--output` prints nothing on success. On a config error it exits 1 and leaves
-the cache as it is. The precmd hook that ran it prints the error once, keeps the last good
-abbreviations, and does not run abx again until the `abx` on `PATH` or the config changes.
+the cache as it is. The precmd hook that ran it prints the error once and keeps the last good
+abbreviations. It writes the identity it failed on to `<cache>.failed`, so neither it nor any
+other shell runs abx again until the `abx` on `PATH` or the config changes.
 The cache records the identity of the `abx` that typing `abx` runs, such as a wrapper or a shim,
 not the running binary's: the `_abx_exe` that the precmd hook exports, when the shell that
 exported it is abx's parent process, else the first `abx` on `PATH`. The hook passes it through

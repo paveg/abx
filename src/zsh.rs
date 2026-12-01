@@ -318,8 +318,9 @@ const UNHOOK: &str = r##"
 /// - sources the cache when it was built for these files and is not the script this shell runs,
 ///   as after another shell or `abx init --output` rebuilt it;
 /// - rebuilds it with that abx and sources it, when it was built for other files and the abx or the
-///   config changed since this shell loaded its script. A failed rebuild is not retried until a
-///   file changes again (`_abx_tried`);
+///   config changed since this shell loaded its script. A failed rebuild is not retried, in this
+///   shell (`_abx_tried`) or any other (the identity in `<cache>.failed`), until a file changes
+///   again, so its error shows once;
 /// - else keeps the script this shell runs: another shell rebuilt the cache for its own config.
 ///
 /// - zsh/stat loads at the first prompt, not when the script is sourced. Without it, the hook
@@ -341,7 +342,7 @@ const SYNC: &str = r##"
   _abx_sync() {
     emulate -L zsh -o no_hash_dirs -o no_nomatch
     (( ${+_abx_stat} )) || { zmodload -F zsh/stat b:zstat 2>/dev/null; typeset -gi _abx_stat=$(( ! $? )) }
-    local exe==abx c=$HOME/.config/abx/config.toml id cid=- head
+    local exe==abx c=$HOME/.config/abx/config.toml id cid=- head failed
     [[ $exe != '=abx' ]] || return 0
     [[ $exe == $_abx_exe ]] || typeset -gx _abx_exe=$exe
     if [[ ${(t)ABX_CONFIG} == *export* && -n $ABX_CONFIG ]]; then
@@ -367,7 +368,9 @@ const SYNC: &str = r##"
     elif [[ $head != "# abx "*" $id" ]]; then
       [[ $id == ($_abx_id|$_abx_tried) ]] && return 0
       typeset -g _abx_tried=$id
-      ABX_CONFIG=$c $exe init zsh --output $_abx_cache || return 0
+      { IFS= read -r failed <$_abx_cache.failed; } 2>/dev/null
+      [[ $failed != $id ]] || return 0
+      ABX_CONFIG=$c $exe init zsh --output $_abx_cache || { { print -r -- $id >| $_abx_cache.failed; } 2>/dev/null; return 0 }
       builtin zstat -A _abx_st +inode -- $_abx_cache && _abx_cid=$_abx_st
     fi
     source $_abx_cache

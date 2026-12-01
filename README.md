@@ -289,7 +289,8 @@ that expand them.
   cache, or only sources it when another shell has already rebuilt it. Every open shell then
   sources the new cache at its next prompt, and so it does after you rebuild the cache with
   `abx init zsh --output`. A rebuild that fails, for example on a config error, prints the error
-  once and keeps the last good abbreviations until a file changes again. When nothing changed,
+  once, in the first shell that tries it, and every shell keeps the last good abbreviations and
+  runs no `abx` until a file changes again. When nothing changed,
   the hook costs a `PATH` lookup and three `stat` calls, and starts no process.
 
 | Key | Effect |
