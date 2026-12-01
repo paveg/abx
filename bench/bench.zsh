@@ -49,6 +49,8 @@ integer init_ns
 
 # Non-interactive source: arrays and functions only, no key bindings.
 source $cache
+# Outside zle, CONTEXT is a plain parameter: set it as zle does at the primary prompt.
+CONTEXT=start
 
 # Median and range of integer nanoseconds, printed in microseconds.
 stats() {
