@@ -5,7 +5,7 @@
 #
 # (a) _abx_expand per call, 100 abbreviations loaded, minus the cost of the empty loop.
 #     This is the work abx adds to a Space, ; | & or Enter keypress.
-# (b) _abx_sync per prompt when nothing changed (stat calls plus one short read).
+# (b) _abx_sync per prompt when nothing changed: a PATH lookup for abx and two stat calls.
 # (c) Added startup: `zsh -i -c exit` with the cached loader in .zshrc versus an empty .zshrc.
 # (d) With both [options] highlights on: the zle-line-pre-redraw hook per redraw, and a trigger
 #     key that expands and marks the expansion.
@@ -109,7 +109,7 @@ done
 
 # (b) The precmd hook when the cache is current.
 IFS= read -r head <$cache
-[[ $head == "# abx $_abx_gen" ]] || { print -u2 "bench: cache generation mismatch"; exit 1; }
+[[ $head == "# abx $_abx_gen "* ]] || { print -u2 "bench: cache generation mismatch"; exit 1; }
 sync_samples=()
 integer i ns
 float t0
@@ -119,6 +119,7 @@ for (( r = 1; r <= ROUNDS; r++ )); do
   ns=$(( (EPOCHREALTIME - t0) * 1e9 / 2000 ))
   sync_samples+=($ns)
 done
+(( ! ${+_abx_tried} )) || { print -u2 "bench: the precmd hook saw a change and did not take its fast path"; exit 1; }
 
 # (d) Highlighting on. Outside zle, region_highlight and CURSOR are plain parameters, so this
 # times abx's shell code but not zle parsing the entries or redrawing.

@@ -227,8 +227,6 @@ amp=0
 [[ -e $T/amp ]] && amp=1
 t_result 'the widget bound to & before abx did not run after an expansion' $(( ! amp ))
 
-# Coarse file timestamps: make the config edit land in a later second than the cache write.
-zselect -t 110
 cfg add newkey 'new expansion'
 cfg rm gs
 print -r -- $'\n[options]\nhighlight_pending = true\nhighlight_expanded = "standout"' >> $ABX_CONFIG
@@ -273,22 +271,6 @@ doctor=${mapfile[$T/doctor-child.json]-}
 integer shell_skip=0
 [[ $doctor =~ '"name": "shell",[[:space:]]+"status": "skip"' ]] && shell_skip=1
 t_result 'doctor in a child shell does not claim abx is loaded there' $shell_skip "got: $doctor"
-
-# An upgrade that deletes the abx which built the cache: the next prompt rebuilds the cache with
-# the abx on PATH. First another copy builds it, and the shell reloads it at the next prompt.
-cache=$XDG_CACHE_HOME/abx/init.zsh
-cp -- $ABX_BIN $T/abx-old && $T/abx-old init zsh --output $cache || exit 1
-t_type 'true'$'\r'
-t_expect 'a command runs after another abx rebuilt the cache' 'true'
-t_ready
-rm -f -- $T/abx-old
-t_type 'true'$'\r'
-t_expect 'a command runs after the abx that built the cache is gone' 'true'
-t_ready
-integer rebuilt=0
-[[ $mapfile[$cache] == *" _abx_bin=${(qq)ABX_BIN}"* ]] && rebuilt=1
-t_result 'the next prompt rebuilds a cache whose abx is gone' $rebuilt \
-  "got: ${(M)${(f)mapfile[$cache]}:#*_abx_bin=*}"
 
 zpty -d abx
 
@@ -368,17 +350,109 @@ hashed=(${(f)mapfile[$T/plugin.out]})
 t_result 'the plugin hashes no more than abx' $(( ${#hashed} <= 1 )) \
   "${#hashed} hashed commands, first ${(qqqq)hashed[1]-}, stderr: ${(qqqq)mapfile[$T/plugin.err]}"
 
-# An uninstall leaves no abx at all. The precmd hook returns 0 and the shell keeps its abbreviations.
-mkdir -p $T/gone && cp -- $ABX_BIN $T/gone/abx &&
-  print -r -- $'[[abbr]]\nkey = "gs"\nexpand = "git status"' >| $T/gone.toml || exit 1
-env -i HOME=$T/gone TERM=dumb PATH=$T/gone ABX_CONFIG=$T/gone.toml XDG_CACHE_HOME=$T/gone-cache \
-  T_G=$T/gone ${commands[zsh]:-zsh} -fc 'source $0; zmodload -F zsh/files b:zf_rm
-  zf_rm -f -- $T_G/abx; _abx_sync 2>/dev/null; print -rn -- "$?|${_abx_cmd[gs]-}"' $T/loader.zsh \
-  >| $T/gone.out 2>| $T/gone.err
+# The precmd hook, in shells that source the loader the way .zshrc does: t_home NAME makes a
+# home with its own copy of abx and a config, and t_zsh CODE [VAR=VALUE...] runs CODE in a new
+# zsh with only HOME, PATH and those variables. In CODE, p stands for a prompt: it runs the hook
+# and prints the count of rebuilds so far, seen as a new cache file, and the expansion of gs.
+t_home() {
+  S=$T/sync/$1 H=$T/sync/$1/home
+  mkdir -p $S/bin $H/.config/abx && cp -- $ABX_BIN $S/bin/abx &&
+    print -r -- $'[[abbr]]\nkey = "gs"\nexpand = "git status"' >| $H/.config/abx/config.toml &&
+    $ABX_BIN init zsh --print-loader >| $H/.zshrc || exit 1
+}
+t_zsh() {
+  local code=$1
+  shift
+  (cd $H && env -i HOME=$H TERM=dumb PATH=$S/bin "$@" ${commands[zsh]:-zsh} -fc 'source ~/.zshrc
+    zmodload -F zsh/stat b:zstat
+    integer _t_n=0
+    _t_ino=$(zstat +inode -- $_abx_cache)
+    p() {
+      _abx_sync
+      local ino=$(zstat +inode -- $_abx_cache)
+      [[ $ino == $_t_ino ]] || (( ++_t_n ))
+      _t_ino=$ino
+      print -rn -- "$_t_n:${_abx_cmd[gs]-} "
+    }
+    '$code) >| $S/out 2>| $S/err
+  t_out=$mapfile[$S/out] t_err=$mapfile[$S/err]
+  t_desc="stdout ${(qqqq)t_out}, stderr ${(qqqq)t_err}"
+}
+
+# t_sync NAME WANT: the last t_zsh printed WANT, and nothing on stderr.
+t_sync() {
+  integer ok=0
+  [[ $t_out == "$2" && -z $t_err ]] && ok=1
+  t_result $1 $ok "want ${(qqqq)2} and no stderr" $t_desc
+}
+
+t_home steady
+t_zsh 'p; p'
+t_zsh 'p; p'
+t_sync 'a second shell and its prompts run no abx' '0:git status 0:git status '
+
+t_home symlink
+t_zsh true
+mkdir -p $S/store && print -r -- $'[[abbr]]\nkey = "gs"\nexpand = "git stash"' >| $S/store/c.toml &&
+  touch -t 200001010000 $S/store/c.toml && ln -sf $S/store/c.toml $H/.config/abx/config.toml || exit 1
+t_zsh 'p; p'
+t_sync 'the next prompt reads a config that became a symlink to an older file' '1:git stash 1:git stash '
+
+t_home appears
+mv $H/.config/abx/config.toml $S/c.toml && touch -t 200001010000 $S/c.toml || exit 1
+t_zsh true
+mv $S/c.toml $H/.config/abx/config.toml || exit 1
+t_zsh 'p; p; zmodload -F zsh/files b:zf_rm; zf_rm ~/.config/abx/config.toml; p'
+t_sync 'the next prompt reads a config that appeared, and forgets one that went away' \
+  '1:git status 1:git status 2: '
+
+t_home upgrade
+t_zsh true
+# As an installer does: a new file with the old mtime, renamed over the old one.
+cp -- $ABX_BIN $S/abx.new && touch -r $S/bin/abx $S/abx.new && mv -f $S/abx.new $S/bin/abx || exit 1
+t_zsh 'p; p'
+t_sync 'the next prompt rebuilds after abx is replaced by a file with the same mtime' \
+  '1:git status 1:git status '
+
+t_home moved
+mkdir -p $S/bin2 && cp -- $ABX_BIN $S/bin2/abx || exit 1
+t_zsh 'p; zmodload -F zsh/files b:zf_rm; zf_rm $HOME/../bin/abx; p; p' PATH=$S/bin:$S/bin2
+t_sync 'the next prompt rebuilds with the abx left on PATH when the one that built the cache is gone' \
+  '0:git status 1:git status 1:git status '
+
+t_home gone
+t_zsh 'zmodload -F zsh/files b:zf_rm; zf_rm $HOME/../bin/abx; p; p; _abx_sync; print -rn -- $?'
+t_sync 'with no abx left, the precmd hook prints nothing, returns 0 and keeps the abbreviations' \
+  '0:git status 0:git status 0'
+
+t_home bad
+t_zsh true
+print -r -- 'not toml [' >| $H/.config/abx/config.toml
+t_zsh 'p; p; p'
+lines=(${(M)${(f)t_err}:#*config.toml:1:*})
 ok=0
-[[ $mapfile[$T/gone.out] == '0|git status' ]] && ok=1
-t_result 'the precmd hook returns when no abx is left' $ok \
-  "stdout ${(qqqq)mapfile[$T/gone.out]}, stderr ${(qqqq)mapfile[$T/gone.err]}"
+[[ $t_out == '0:git status 0:git status 0:git status ' && ${#lines} == 1 ]] && ok=1
+t_result 'a bad config is reported at one prompt, not every prompt, and the abbreviations stay' $ok $t_desc
+
+t_home future
+touch -t 209901010000 $S/bin/abx $H/.config/abx/config.toml || exit 1
+t_zsh 'p; p'
+t_zsh 'p; p'
+t_sync 'files dated in the future rebuild nothing' '0:git status 0:git status '
+
+t_home late-export
+print -r -- $'[[abbr]]\nkey = "gs"\nexpand = "git switch"' >| $H/other.toml &&
+  print -r -- 'export ABX_CONFIG=~/other.toml' >> $H/.zshrc || exit 1
+t_zsh 'p; p'
+t_sync 'an ABX_CONFIG exported after the loader counts from the first prompt' '1:git switch 1:git switch '
+t_zsh 'p'
+t_sync 'and the next shell finds the cache current' '0:git switch '
+
+t_home relative
+mkdir -p $H/proj || exit 1
+t_zsh 'cd proj; print -r -- $'\''[[abbr]]\nkey = "gs"\nexpand = "git show"'\'' >| ../.config/abx/config.toml; p' \
+  ABX_CONFIG=.config/abx/config.toml
+t_sync 'a relative ABX_CONFIG keeps naming the file in the directory the shell started in' '1:git show '
 
 print -r -- "1..$total"
 exit $(( fails > 0 ))

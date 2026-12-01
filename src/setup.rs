@@ -258,10 +258,17 @@ impl Check {
     }
 }
 
-/// The cache check, and the generation of the cache when it could be read. The cache is judged
-/// against the abx binary it records, which its precmd hook runs, not the abx running doctor.
+/// The cache check, and the generation of the cache when it is current. It asks what the precmd
+/// hook asks: whether the cache was built from the abx on PATH and the config as they are now.
+/// When this binary is that abx, it also rebuilds the script in memory and compares generations.
 fn check_cache(config: &Config, cache: &Path) -> (Check, Option<String>) {
-    let rebuild = format!("abx init zsh --output {}", zsh::word(&cache.to_string_lossy()));
+    let running = crate::current_bin();
+    let path: Vec<PathBuf> =
+        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let on_path = crate::find_executable(&path, "abx");
+    let bin = on_path.clone().unwrap_or_else(|| running.clone());
+    let abx = if on_path.is_some() { "abx".to_owned() } else { zsh::word(&running.to_string_lossy()) };
+    let rebuild = format!("{abx} init zsh --output {}", zsh::word(&cache.to_string_lossy()));
     let script = match read_optional(cache) {
         Ok(Some(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
         Ok(None) => {
@@ -277,41 +284,28 @@ fn check_cache(config: &Config, cache: &Path) -> (Check, Option<String>) {
         }
     };
     let have = zsh::generation(&script).unwrap_or_default().to_owned();
-    let bin = zsh::recorded_bin(&script).unwrap_or_else(crate::current_bin);
-    let this = env!("CARGO_PKG_VERSION");
-    let check = match zsh::built_by(&script) {
-        // Another version writes another script, so only it can tell whether the cache is current.
-        Some(version) if version != this && bin.exists() => {
-            let message = format!("{} was built by abx {version}, and this is abx {this}", cache.display());
-            let hint = format!("run `{} doctor` to check it", zsh::word(&bin.to_string_lossy()));
-            Check::new("cache", Status::Skip, message, Some(hint))
+    let identity = zsh::identity(&bin, &config.path);
+    if zsh::recorded_identity(&script) != Some(identity.as_str()) {
+        let hint = if on_path.is_some() {
+            format!(
+                "a shell that loads abx rebuilds it at the next prompt; to rebuild it now, run `{rebuild}`"
+            )
+        } else {
+            format!("run `{rebuild}`")
+        };
+        let message = format!("{} is out of date", cache.display());
+        return (Check::new("cache", Status::Fail, message, Some(hint)), None);
+    }
+    if zsh::file_id(&running) == zsh::file_id(&bin) {
+        let sync = zsh::Sync { cache, identity: &identity };
+        let want = zsh::script(&config.abbrs, &config.options, Some(&sync));
+        if zsh::generation(&want) != Some(have.as_str()) {
+            let message = format!("{} does not match the config", cache.display());
+            return (Check::new("cache", Status::Fail, message, Some(format!("run `{rebuild}`"))), None);
         }
-        _ => {
-            let sync = zsh::Sync { config: &config.path, cache, bin: &bin };
-            let want = zsh::script(&config.abbrs, &config.options, Some(&sync));
-            if zsh::generation(&want) == Some(have.as_str()) {
-                Check::new("cache", Status::Pass, format!("{} matches the config", cache.display()), None)
-            } else {
-                let hint = if hook_rebuilds(&config.path, cache, &bin) {
-                    format!(
-                        "a shell that loads abx rebuilds it at the next prompt; to rebuild it now, run `{rebuild}`"
-                    )
-                } else {
-                    format!("run `{rebuild}`")
-                };
-                Check::new("cache", Status::Fail, format!("{} is out of date", cache.display()), Some(hint))
-            }
-        }
-    };
-    (check, Some(have))
-}
-
-/// Whether the precmd hook rebuilds the cache at the next prompt: the config is newer than the
-/// cache, or the binary is not older or is gone. The same test as `_abx_sync` in `zsh.rs`.
-fn hook_rebuilds(config: &Path, cache: &Path, bin: &Path) -> bool {
-    let mtime = |path: &Path| fs::metadata(path).and_then(|m| m.modified()).ok();
-    let Some(cache) = mtime(cache) else { return true };
-    mtime(config).is_some_and(|c| c > cache) || mtime(bin).is_none_or(|b| b >= cache)
+    }
+    let message = format!("{} matches abx and the config", cache.display());
+    (Check::new("cache", Status::Pass, message, None), Some(have))
 }
 
 /// Run every check and print one line each. Exit status 1 when any check fails. A file that

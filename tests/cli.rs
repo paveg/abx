@@ -389,16 +389,16 @@ fn init_output_writes_a_cache_whose_generation_follows_the_config() {
     env.json(&["add", "gs", "git status"], 0);
     let r = env.json(&["init", "zsh", "--output", cache_s], 0);
     assert_eq!(r["abbreviations"], 1);
-    let gen1 = first_line(&cache);
-    assert_eq!(gen1, format!("# abx {}", r["generation"].as_str().unwrap()));
+    let gen1 = r["generation"].as_str().unwrap().to_owned();
+    assert!(first_line(&cache).starts_with(&format!("# abx {gen1} ")), "{}", first_line(&cache));
     assert!(fs::read_to_string(&cache).unwrap().contains("_abx_sync"));
 
-    env.json(&["init", "zsh", "--output", cache_s], 0);
-    assert_eq!(first_line(&cache), gen1, "same config, same generation");
+    let r = env.json(&["init", "zsh", "--output", cache_s], 0);
+    assert_eq!(r["generation"], gen1, "same config, same generation");
 
     env.json(&["add", "gd", "git diff"], 0);
-    env.json(&["init", "zsh", "--output", cache_s], 0);
-    assert_ne!(first_line(&cache), gen1);
+    let r = env.json(&["init", "zsh", "--output", cache_s], 0);
+    assert_ne!(r["generation"], gen1);
 }
 
 #[test]
@@ -409,12 +409,9 @@ fn init_output_keeps_the_last_good_cache_on_a_bad_config() {
     env.json(&["add", "gs", "git status"], 0);
     env.json(&["init", "zsh", "--output", cache_s], 0);
     let good = fs::read_to_string(&cache).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(20));
     env.write_config("not toml [");
-    let before = fs::metadata(&cache).unwrap().modified().unwrap();
     assert_eq!(env.json(&["init", "zsh", "--output", cache_s], 1)["error"]["code"], "config_syntax");
     assert_eq!(fs::read_to_string(&cache).unwrap(), good);
-    assert!(fs::metadata(&cache).unwrap().modified().unwrap() > before, "cache must be marked fresh");
 }
 
 #[test]
@@ -940,11 +937,6 @@ fn doctor_checks_the_cache_the_loader_writes_however_its_path_is_spelled() {
     }
 }
 
-fn set_mtime(path: &Path, ago_secs: u64) {
-    let time = std::time::SystemTime::now() - std::time::Duration::from_secs(ago_secs);
-    fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
-}
-
 /// Runs a binary this test just copied. While fs::copy holds the copy open for writing, another
 /// test thread may fork; the child keeps that descriptor until it execs, and running the copy
 /// meanwhile fails with ETXTBSY on Linux. The window closes within milliseconds.
@@ -961,42 +953,69 @@ fn output_of_fresh_copy(mut cmd: Command) -> Output {
 }
 
 #[test]
-fn doctor_judges_the_cache_by_the_binary_it_records() {
+fn doctor_judges_the_cache_by_the_abx_on_path_and_the_config() {
     let env = Env::new();
     env.json(&["add", "gs", "git status"], 0);
     let cache = env.dir.path().join(".cache/abx/init.zsh");
-    let copy = env.dir.path().join("other-bin/abx");
-    fs::create_dir_all(copy.parent().unwrap()).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_abx"), &copy).unwrap();
-    let out = output_of_fresh_copy(env.cmd_of(&copy, &["init", "zsh", "--output", cache.to_str().unwrap()]));
-    assert!(out.status.success());
-    let cache_check = |code| doctor(&env, None, code)["checks"][1].clone();
-    assert_eq!(cache_check(1)["status"], "pass", "another copy of abx built an up-to-date cache");
+    let bin_dir = env.dir.path().join("bin");
+    let installed = bin_dir.join("abx");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_abx"), &installed).unwrap();
+    let build = |bin: &Path| {
+        let out =
+            output_of_fresh_copy(env.cmd_of(bin, &["init", "zsh", "--output", cache.to_str().unwrap()]));
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    // doctor run as `bin`, with `installed` the abx on PATH.
+    let cache_check = |bin: &Path| {
+        let mut cmd = env.cmd_of(bin, &["--json", "doctor"]);
+        cmd.env("PATH", &bin_dir);
+        let out = output_of_fresh_copy(cmd);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["checks"][1].clone()
+    };
+    build(&installed);
+    let check = cache_check(&installed);
+    assert_eq!(check["status"], "pass", "{check}");
+    let test_bin = Path::new(env!("CARGO_BIN_EXE_abx"));
+    assert_eq!(cache_check(test_bin)["status"], "pass", "another abx judges by the abx on PATH");
+    let check = doctor(&env, None, 1)["checks"][1].clone();
+    assert_eq!(check["status"], "fail", "with no abx on PATH, the running one counts: {check}");
+    assert_eq!(check["hint"], format!("run `{} init zsh --output {}`", test_bin.display(), cache.display()));
 
-    // The config changed, but no newer file tells the precmd hook to rebuild.
-    env.json(&["add", "gd", "git diff"], 0);
-    set_mtime(&env.config(), 3600);
-    set_mtime(&copy, 7200);
-    let check = cache_check(1);
-    assert_eq!(check["status"], "fail");
-    let hint = check["hint"].as_str().unwrap();
-    assert!(!hint.contains("next prompt") && hint.contains("abx init zsh --output"), "{hint}");
-
-    // An upgrade deleted the binary the cache records, so the hook rebuilds at the next prompt.
-    fs::remove_file(&copy).unwrap();
-    let check = cache_check(1);
-    assert_eq!(check["status"], "fail");
-    assert!(check["hint"].as_str().unwrap().contains("rebuilds it at the next prompt"), "{check}");
-
-    // A cache from another version of abx is that version's to check.
+    // A config edited in place in the same second, at the same size, keeps its identity, so the
+    // precmd hook cannot see it. Here the cache claims another generation for the same identity.
     let script = fs::read_to_string(&cache).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_abx"), &copy).unwrap();
-    let mut lines: Vec<&str> = script.lines().collect();
-    lines[1] = "# Generated by abx 0.0.1. Do not edit: abx regenerates this file.";
-    fs::write(&cache, lines.join("\n") + "\n").unwrap();
-    let check = cache_check(1);
-    assert_eq!(check["status"], "skip", "{check}");
-    assert!(check["hint"].as_str().unwrap().contains(&format!("{} doctor", copy.display())), "{check}");
+    let generation = script[6..22].to_owned();
+    fs::write(&cache, script.replacen(&generation, "0123456789abcdef", 1)).unwrap();
+    let check = cache_check(&installed);
+    assert_eq!(check["status"], "fail", "{check}");
+    assert_eq!(check["hint"], format!("run `abx init zsh --output {}`", cache.display()));
+    build(&installed);
+
+    // A config edit, and an upgrade in place that keeps the old mtime, as unpacking an archive
+    // does: the next prompt rebuilds the cache, and doctor says so whichever abx runs it.
+    for change in ["config", "upgrade"] {
+        if change == "config" {
+            env.json(&["add", "gd", "git diff"], 0);
+        } else {
+            // As an installer does: a new file with the old mtime, renamed over the old one.
+            let mtime = fs::metadata(&installed).unwrap().modified().unwrap();
+            let new = bin_dir.join("abx.new");
+            fs::copy(test_bin, &new).unwrap();
+            fs::File::options().write(true).open(&new).unwrap().set_modified(mtime).unwrap();
+            fs::rename(&new, &installed).unwrap();
+        }
+        let check = cache_check(&installed);
+        assert_eq!(check["status"], "fail", "{change}: {check}");
+        let hint = check["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("next prompt")
+                && hint.ends_with(&format!("run `abx init zsh --output {}`", cache.display())),
+            "{change}: {hint}"
+        );
+        build(&installed);
+        assert_eq!(cache_check(&installed)["status"], "pass", "{change}");
+    }
 }
 
 #[test]
