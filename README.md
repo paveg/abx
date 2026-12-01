@@ -221,6 +221,12 @@ A command abbreviation expands only in command position: at the start of the lin
 abbreviation expands in any position. When a key is in both scopes, the command abbreviation
 wins in command position and the global one wins elsewhere.
 
+Either scope expands only when the word ends at the cursor, with nothing or a blank to its right,
+and only at the primary prompt. Moving the cursor back with Ctrl+A to type in front of a word
+leaves it alone, and so does a continuation line, such as the body of a heredoc, a line inside an
+open quote or the line after a trailing `\` or `|`, and `vared`. There a trigger key runs what it
+ran before abx loaded.
+
 ### Options
 
 The `[options]` table turns on highlighting while you type. Each option is off by default, and
@@ -345,10 +351,12 @@ Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
 - abx binds its keys in the `emacs` and `viins` keymaps. A key binding made after abx loads
   replaces abx for that key.
 - `highlight_expanded` does not mark an expansion made by Enter.
-- After `\` and a newline, zsh starts a fresh line, so the first word there counts as command
-  position.
+- Nothing expands on a continuation line, so a command typed over several lines, such as a
+  `for` loop or a line ended by `\` or `|`, expands only on its first line.
 - `abx expand` approximates zsh's lexer. It knows quotes and backslashes but not `$(` or `${`.
   The zsh widget uses zsh's own lexer.
+- `abx expand` treats LINE as a whole line at the primary prompt with the cursor at its end. It
+  does not see the cursor, the lines of an unfinished command or `vared`, which the widget checks.
 - The `precmd` hook compares times to the second. A config or `abx` rewritten in place, keeping
   its inode and size, in the same second as its previous change goes unnoticed until the next
   change. A rewrite a second later is noticed, even with the old modification time restored,

@@ -206,6 +206,39 @@ t_line 'keys may contain dots' '.. ' 'cd .. ' 6
 t_line 'keys may contain glob characters' 'g* ' 'echo glob ' 10
 t_line 'special characters round-trip exactly' 'sp ' "$special_want " $(( ${#special_want} + 1 ))
 
+# The word must end at the cursor: Ctrl+A moves to the start of a line already typed.
+t_line 'no expansion with text right of the cursor' 'x'$'\x01''gs ' 'gs x' 3
+t_type ':'$'\x01''gs'$'\r'
+t_expect 'enter does not expand with text right of the cursor' 'gs:'
+t_ready
+t_line 'expands with a blank right of the cursor' ' x'$'\x01''gs ' 'git status  x' 11
+
+# A continuation line belongs to a heredoc, a quote or a command that is not finished.
+t_type 'cat <<E >/dev/null'$'\r'
+t_ready
+t_type 'gs '$'\r'
+t_ready
+t_type 'E'$'\r'
+t_expect 'no expansion on a heredoc line' 'cat <<E >/dev/null'$'\n''gs '$'\n''E'
+t_ready
+t_type 'echo "a'$'\r'
+t_ready
+t_type 'gs'$'\r'
+t_ready
+t_type '" >/dev/null'$'\r'
+t_expect 'no expansion when enter ends a line inside an open quote' 'echo "a'$'\n''gs'$'\n''" >/dev/null'
+t_ready
+
+# vared edits a parameter, not a command line.
+t_type 'x=; vared x; print -rn -- $x >| $T/vared'$'\r'
+t_expect 'vared starts' 'x=; vared x; print -rn -- $x >| $T/vared'
+t_ready
+t_type 'gs'$'\r'
+t_ready
+integer vared=0
+[[ ${mapfile[$T/vared]-} == gs ]] && vared=1
+t_result 'no expansion in vared' $vared "got: ${(qqqq)mapfile[$T/vared]-}"
+
 t_line 'enter at a cursor marker expands without running the line' 'gcm'$'\r' 'git commit -m ""' 15
 
 t_type 'gs'$'\r'

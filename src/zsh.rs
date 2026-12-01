@@ -157,8 +157,11 @@ const WIDGETS: &str = r##"
   # 2: expanded and the cursor moved to the marker, so the trigger key is dropped.
   # $1 is key when a trigger key calls and the expansion may be highlighted, or peek to only
   # check: status 0 and REPLY set to the length of the word when it would expand.
+  # Only at the primary prompt, not on a continuation line or in vared, and only when the word
+  # ends at the cursor: text right of it would join the expansion.
   _abx_expand() {
     emulate -L zsh
+    [[ $CONTEXT == start && $RBUFFER != [^[:blank:]]* ]] || return 1
     local w=${LBUFFER##*@WORD_END@}
     [[ -n $w ]] || return 1
     local pre=${LBUFFER[1,${#LBUFFER}-${#w}]} v r
