@@ -123,6 +123,7 @@ pub fn setup(write: bool, json: bool, p: Paint) -> Result<(), Error> {
 
     let created = !config.path.try_exists().map_err(io_err(&config.path))?;
     if created {
+        config::check_writable(&config.path)?;
         config::write_atomic(&config.path, EXAMPLE_CONFIG.as_bytes(), true).map_err(io_err(&config.path))?;
     }
     let block = block();

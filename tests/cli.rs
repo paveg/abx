@@ -1019,6 +1019,35 @@ fn doctor_judges_the_cache_by_the_abx_on_path_and_the_config() {
 }
 
 #[test]
+fn add_and_rm_refuse_a_config_in_the_nix_store() {
+    let env = Env::new();
+    let store = env.dir.path().join("store");
+    let generated = store.join("abc-abx-config.toml");
+    fs::create_dir_all(&store).unwrap();
+    fs::write(&generated, "[[abbr]]\nkey = \"gs\"\nexpand = \"git status\"\n").unwrap();
+    fs::create_dir_all(env.config().parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&generated, env.config()).unwrap();
+    let run = |args: &[&str]| env.cmd(args).env("NIX_STORE_DIR", &store).output().unwrap();
+    for args in [&["--json", "add", "gd", "git diff"][..], &["--json", "rm", "gs"]] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(r["error"]["code"], "config_in_store", "{r}");
+        assert_eq!(r["error"]["path"], json!(env.config()));
+    }
+    let out = run(&["rm", "gs"]);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("links into the Nix store") && err.contains("programs.abx.settings"), "{err}");
+    assert!(run(&["--json", "add", "gd", "git diff", "--dry-run"]).status.success());
+    assert!(
+        run(&["--json", "add", "gs", "git status"]).status.success(),
+        "an identical abbreviation writes nothing"
+    );
+    assert_eq!(fs::read_to_string(&generated).unwrap(), "[[abbr]]\nkey = \"gs\"\nexpand = \"git status\"\n");
+    assert!(fs::symlink_metadata(env.config()).unwrap().file_type().is_symlink());
+}
+
+#[test]
 fn doctor_trusts_the_exported_generation_only_from_the_shell_that_loaded_abx() {
     let env = Env::new();
     env.json(&["setup", "--write"], 0);

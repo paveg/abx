@@ -30,6 +30,11 @@ pub enum Error {
         path: PathBuf,
         message: String,
     },
+    /// `path` is in the Nix store, or `target`, where writing it would go, is.
+    ConfigInStore {
+        path: PathBuf,
+        target: PathBuf,
+    },
     InvalidKey {
         input: String,
         error: KeyError,
@@ -96,6 +101,7 @@ impl Error {
             Error::ConfigSyntax { .. } => "config_syntax",
             Error::ConfigInvalid { .. } => "config_invalid",
             Error::ConfigUnsupported { .. } => "config_unsupported",
+            Error::ConfigInStore { .. } => "config_in_store",
             Error::InvalidKey { .. } => "invalid_key",
             Error::InvalidExpansion { .. } => "invalid_expansion",
             Error::Conflict { .. } => "conflict",
@@ -109,7 +115,8 @@ impl Error {
             Error::Io { path, .. }
             | Error::ConfigSyntax { path, .. }
             | Error::ConfigInvalid { path, .. }
-            | Error::ConfigUnsupported { path, .. } => Some(path),
+            | Error::ConfigUnsupported { path, .. }
+            | Error::ConfigInStore { path, .. } => Some(path),
             _ => None,
         }
     }
@@ -149,6 +156,12 @@ impl Error {
             | Error::ConfigInvalid { message, .. }
             | Error::ConfigUnsupported { message, .. }
             | Error::ImportSyntax { message, .. } => message.clone(),
+            Error::ConfigInStore { path, target } if path == target => {
+                "the file is in the Nix store, so abx cannot edit it".to_owned()
+            }
+            Error::ConfigInStore { target, .. } => {
+                format!("the file links into the Nix store, to {}, so abx cannot edit it", target.display())
+            }
             Error::InvalidKey { error, .. } => error.to_string(),
             Error::InvalidExpansion { error, .. } => error.to_string(),
             Error::Conflict { conflicts, .. } => {
@@ -168,6 +181,10 @@ impl Error {
             Error::ConfigInvalid { hint, .. } => hint.clone(),
             Error::ConfigUnsupported { .. } => Some(
                 "edit the abbr array by hand, or rewrite each entry as an [[abbr]] table so that abx can edit it"
+                    .to_owned(),
+            ),
+            Error::ConfigInStore { .. } => Some(
+                "home-manager writes it from programs.abx.settings: change the abbreviations there, or remove settings and open a new shell to keep a config that abx edits"
                     .to_owned(),
             ),
             Error::InvalidKey { input, error } => error.hint(input),
