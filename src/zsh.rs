@@ -157,8 +157,11 @@ const WIDGETS: &str = r##"
   # 2: expanded and the cursor moved to the marker, so the trigger key is dropped.
   # $1 is key when a trigger key calls and the expansion may be highlighted, or peek to only
   # check: status 0 and REPLY set to the length of the word when it would expand.
+  # Only at the primary prompt, not on a continuation line or in vared, and only when the word
+  # ends at the cursor: a word character right of it would join the expansion.
   _abx_expand() {
     emulate -L zsh
+    [[ $CONTEXT == start && $RBUFFER != @WORD_CHAR@* ]] || return 1
     local w=${LBUFFER##*@WORD_END@}
     [[ -n $w ]] || return 1
     local pre=${LBUFFER[1,${#LBUFFER}-${#w}]} v r
@@ -453,6 +456,9 @@ fn widgets(options: &Options) -> String {
     let expanded = options.highlight_expanded.as_ref();
     let mut out = WIDGETS
         .replace("@WORD_END@", &format!("[[:space:]{}]", quote(&blank_separators)))
+        // A character right of the cursor that continues the word: not a blank, a separator or
+        // the `)` that closes a group.
+        .replace("@WORD_CHAR@", &format!("[^[:space:]{}]", quote(&format!("{blank_separators})"))))
         .replace("@SEPARATOR@", &format!("[{}]", quote(&separators)))
         .replace("@PRECOMMANDS@", &precommands.join("\n"))
         .replace("@KEYWORDS@", &keywords.join("|"))
