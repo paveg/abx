@@ -1,6 +1,6 @@
 [package]
 name = "abx"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Fish-style abbreviation expansion for zsh, compiled to a fork-free zsh script"
 license = "MIT"
