@@ -281,12 +281,16 @@ Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
 - Live reload compares file times. On a file system with one-second timestamps, an edit in the
   same second as the cache write waits for the next edit.
 - The `precmd` hook rebuilds the cache with the `abx` that built it, and only when that file is
-  newer than the cache or gone. A release archive unpacked over `abx` keeps the release's older
-  mtime, so the cache keeps the previous version's script until the next config edit. After
-  `nix profile upgrade`, the previous `abx` stays in the Nix store, where every file has the same
-  mtime, so even a config edit rebuilds with it until garbage collection removes it. In either
-  case, run `abx init zsh --output "${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh"`. A Homebrew
-  upgrade removes the previous version, so the next prompt rebuilds the cache.
+  newer than the cache or gone. A release archive's `abx` has the release commit's date. One that
+  replaces the old `abx` triggers no rebuild when the cache is newer than that commit, for example
+  after a config edit between the release and your upgrade. One unpacked into a new directory
+  leaves the old `abx` in place, and the cache keeps its script until you delete the old one.
+  `nix profile upgrade` leaves the old `abx` in the Nix store, where every file has the same date,
+  and old profile generations keep it from garbage collection. Even a config edit rebuilds with it
+  until you delete those generations, for example with `nix profile wipe-history`, and collect
+  garbage. In these cases, run
+  `abx init zsh --output "${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh"`. A Homebrew upgrade
+  removes the previous version, so the next prompt rebuilds the cache.
 - `abx add` and `abx rm` edit only `[[abbr]]` tables. They read an `abbr = [...]` inline array
   but do not edit it.
 
