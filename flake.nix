@@ -46,6 +46,8 @@
         #   exports no XDG_CONFIG_HOME, and the shell's XDG_CONFIG_HOME points elsewhere.
         # - without settings: the module writes no config and exports no ABX_CONFIG, so the shell
         #   reads the config under its XDG_CONFIG_HOME, which abx add edits.
+        #
+        # abx doctor passes every check in both shells.
         home-manager =
           let
             # Fetched while evaluating. Importing from pkgs.home-manager.src would build it during
@@ -135,7 +137,11 @@
               sed -i "s#${homeDirectory}#$PWD/home#g" home/.zshrc home/.zshenv
               env -i HOME="$PWD/home" TERM=dumb XDG_CONFIG_HOME="$PWD/elsewhere" \
                 PATH="$2/bin:${pkgs.coreutils}/bin" \
-                zsh -d -i -c 'print -r -- "gs=''${_abx_cmd[gs]-} nx=''${_abx_cmd[nx]-}"' >out.txt 2>err.txt || true
+                zsh -d -i -c 'print -r -- "gs=''${_abx_cmd[gs]-} nx=''${_abx_cmd[nx]-}"
+                  # Not the last command, which zsh would exec in its own place.
+                  abx doctor --json >doctor.json; :' >out.txt 2>err.txt || true
+              grep '"status"' doctor.json | grep -qv '"pass"' && fail "abx doctor found a problem:" doctor.json
+              true
             }
             run ${withSettings.home-files} ${withSettings.home.path}
             [ "$(cat out.txt)" = "gs=git status nx=" ] ||
