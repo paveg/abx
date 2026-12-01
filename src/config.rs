@@ -738,7 +738,9 @@ global = true
     fn writes_into_the_nix_store_are_refused() {
         use std::os::unix::fs::symlink;
         let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("nix/store");
+        // Resolved, as the guard resolves links: macOS temp dirs sit under the /var -> /private/var link.
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let store = root.join("nix/store");
         let generated = store.join("abc-abx-config.toml");
         fs::create_dir_all(&store).unwrap();
         fs::write(&generated, "").unwrap();
@@ -754,21 +756,21 @@ global = true
         let files = store.join("xyz-home-manager-files");
         fs::create_dir_all(&files).unwrap();
         symlink(&generated, files.join("config.toml")).unwrap();
-        let home = dir.path().join("home/.config/abx");
+        let home = root.join("home/.config/abx");
         fs::create_dir_all(&home).unwrap();
         symlink(files.join("config.toml"), home.join("config.toml")).unwrap();
         assert_eq!(refused(&home.join("config.toml")), generated);
 
         // A whole directory linked into the store.
-        symlink(&files, dir.path().join("linked")).unwrap();
-        assert_eq!(refused(&dir.path().join("linked/new.toml")), files.join("new.toml"));
+        symlink(&files, root.join("linked")).unwrap();
+        assert_eq!(refused(&root.join("linked/new.toml")), files.join("new.toml"));
 
-        let own = dir.path().join("own/config.toml");
+        let own = root.join("own/config.toml");
         assert!(check_writable_in(&own, &store).is_ok());
         fs::create_dir_all(own.parent().unwrap()).unwrap();
         fs::write(&own, "").unwrap();
-        symlink(&own, dir.path().join("own-link.toml")).unwrap();
-        assert!(check_writable_in(&dir.path().join("own-link.toml"), &store).is_ok());
+        symlink(&own, root.join("own-link.toml")).unwrap();
+        assert!(check_writable_in(&root.join("own-link.toml"), &store).is_ok());
         assert!(!store.join("gone-abx-config.toml").exists(), "the check writes nothing");
     }
 }
