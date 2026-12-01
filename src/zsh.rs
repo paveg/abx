@@ -330,9 +330,8 @@ const UNHOOK: &str = r##"
 ///   again, so its error shows once;
 /// - else keeps the script this shell runs: another shell rebuilt the cache for its own config.
 ///
-/// - zsh/stat loads at the first prompt, not when the script is sourced. Without it, the hook
-///   only sources a cache whose generation differs from the one this shell runs.
-///   `no_hash_dirs` keeps `=abx` from hashing every PATH directory.
+/// - zsh/stat loads at the first prompt, not when the script is sourced; without it, nothing is
+///   checked. `no_hash_dirs` keeps `=abx` from hashing every PATH directory.
 /// - `=abx` is the file typing `abx` runs, a wrapper, a shim or a hashed path included. The hook
 ///   exports it as `_abx_exe`, which `abx init --output` records and `abx doctor` checks when this
 ///   shell started them, so all three compare the same file. Passing it in the environment rather
@@ -351,18 +350,13 @@ const SYNC: &str = r##"
     emulate -L zsh -o no_hash_dirs -o no_nomatch
     (( ${+_abx_stat} )) || { zmodload -F zsh/stat b:zstat 2>/dev/null; typeset -gi _abx_stat=$(( ! $? )) }
     local exe==abx c=$HOME/.config/abx/config.toml id cid=- head failed
-    [[ $exe != '=abx' ]] || return 0
+    (( _abx_stat )) && [[ $exe != '=abx' ]] || return 0
     [[ $exe == $_abx_exe ]] || typeset -gx _abx_exe=$exe
     if [[ ${(t)ABX_CONFIG} == *export* && -n $ABX_CONFIG ]]; then
       [[ $ABX_CONFIG == /* ]] || ABX_CONFIG=$_abx_pwd/$ABX_CONFIG
       c=$ABX_CONFIG
     elif [[ ${(t)XDG_CONFIG_HOME} == *export* && $XDG_CONFIG_HOME == /* ]]; then
       c=$XDG_CONFIG_HOME/abx/config.toml
-    fi
-    if (( ! _abx_stat )); then
-      { IFS= read -r head <$_abx_cache; } 2>/dev/null
-      [[ -z $head || $head == "# abx $_abx_gen"(| *) ]] || source $_abx_cache
-      return 0
     fi
     builtin zstat -A _abx_st -- $exe || return 0
     id="${(j: :)_abx_st[1,8]} ${(j: :)_abx_st[10,11]}"

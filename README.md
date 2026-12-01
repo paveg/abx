@@ -334,8 +334,8 @@ Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
 - A `.zshrc` loader from an older abx keeps the cache that abx wrote, and that cache's hook
   compares modification times, which can miss a Nix upgrade. `abx doctor` reports such a cache.
   Run the command it gives once; `abx setup --write` updates a loader that setup added.
-- The hook needs the `zsh/stat` module, which zsh ships. Without it, the hook rebuilds nothing:
-  run the command above, and every open shell loads the new cache at its next prompt.
+- The hook needs the `zsh/stat` module, which zsh ships. Without it, the hook checks nothing:
+  run the command above, then start a new shell.
 - Shells that read different configs, through different `ABX_CONFIG` values, share one cache
   file. A new shell whose config is not the one the cache was last built for rebuilds it at its
   first prompt. Give each its own `XDG_CACHE_HOME` to avoid that.

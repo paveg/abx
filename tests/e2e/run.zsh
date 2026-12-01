@@ -456,13 +456,6 @@ t_zsh 'p; local s=$(<$_abx_cache); s=${${s//$_abx_gen/0123456789abcdef}//git sta
 t_sync 'a cache rebuilt elsewhere for the same files reaches an open shell at its next prompt' \
   '0:git status 1:git switch 1:git switch '
 
-t_home nostat
-t_zsh 'typeset -gi _abx_stat=0; p
-  print -r -- $'\''[[abbr]]\nkey = "gs"\nexpand = "git switch"'\'' >| ~/.config/abx/config.toml; p
-  abx init zsh --output $_abx_cache; p; p'
-t_sync 'without zsh/stat, the hook rebuilds nothing but loads a cache rebuilt by hand' \
-  '0:git status 0:git status 1:git switch 1:git switch '
-
 # A cache from an abx before the identity check: its hook compares modification times, which
 # miss a Nix upgrade, so the loader replaces it, unless the abx on PATH built it, as after a
 # rollback to that abx.
