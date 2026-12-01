@@ -318,6 +318,10 @@ const UNHOOK: &str = r##"
 ///
 /// - zsh/stat loads at the first prompt, not when the script is sourced; without it, nothing is
 ///   checked. `no_hash_dirs` keeps `=abx` from hashing every PATH directory.
+/// - `=abx` is the file typing `abx` runs, a wrapper, a shim or a hashed path included. The hook
+///   exports it as `_abx_exe`, which `abx init --output` records and `abx doctor` checks when this
+///   shell started them, so all three compare the same file. Passing it in the environment rather
+///   than as an option keeps the rebuild working with an older abx after a rollback.
 /// - abx reads only exported variables, so only exported ones count. A relative `ABX_CONFIG`
 ///   names a file in the directory where the shell loaded abx (`_abx_pwd`).
 /// - The identity takes every zstat field but the access time and the block counts, which change
@@ -330,6 +334,7 @@ const SYNC: &str = r##"
     (( ${+_abx_stat} )) || { zmodload -F zsh/stat b:zstat 2>/dev/null; typeset -gi _abx_stat=$(( ! $? )) }
     local exe==abx c=$HOME/.config/abx/config.toml id head
     (( _abx_stat )) && [[ $exe != '=abx' ]] || return 0
+    [[ $exe == $_abx_exe ]] || typeset -gx _abx_exe=$exe
     if [[ ${(t)ABX_CONFIG} == *export* && -n $ABX_CONFIG ]]; then
       c=$ABX_CONFIG; [[ $c == /* ]] || c=$_abx_pwd/$c
     elif [[ ${(t)XDG_CONFIG_HOME} == *export* && $XDG_CONFIG_HOME == /* ]]; then
@@ -341,7 +346,7 @@ const SYNC: &str = r##"
     [[ $id == ($_abx_id|$_abx_tried) ]] && return 0
     typeset -g _abx_tried=$id
     { IFS= read -r head <$_abx_cache; } 2>/dev/null
-    [[ $head == "# abx "*" $id" ]] || ABX_CONFIG=$c $exe init zsh --output $_abx_cache --bin $exe || return 0
+    [[ $head == "# abx "*" $id" ]] || ABX_CONFIG=$c $exe init zsh --output $_abx_cache || return 0
     source $_abx_cache
   }
   (( ${precmd_functions[(Ie)_abx_sync]} )) || precmd_functions+=(_abx_sync)

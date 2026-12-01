@@ -41,11 +41,13 @@ abx does.
   in `tests/e2e/run.zsh`. The hook's fast path is a `PATH` lookup and two `zstat` calls: keep
   any new work behind the identity comparison, and keep comments out of the emitted script,
   which zsh parses at every startup.
-- **`_abx_gen` and `_abx_pid` stay exported.** The generated script exports `_abx_gen`, the
+- **`_abx_gen`, `_abx_pid` and `_abx_exe` stay exported.** The generated script exports `_abx_gen`, the
   generation it was built from, and `_abx_pid`, the PID of the shell that sourced it, in the one
-  `typeset -gx` statement it already had. Every process that shell starts inherits both, so
-  `abx doctor` trusts them only when its parent process is that shell. Run from any other
-  process, such as `zsh -f` or vim's `:!`, the shell check is `skip`.
+  `typeset -gx` statement it already had. The precmd hook exports `_abx_exe`, the `abx` it
+  found, only when it changes. Every process that shell starts inherits all three, so `abx
+  doctor` and `abx init` trust them only when their parent process is that shell. Run from any
+  other process, such as `zsh -f` or vim's `:!`, the shell check is `skip` and the `abx` on
+  `PATH` counts.
 
 ## Development
 
@@ -208,8 +210,10 @@ key, and `shadows_command` comes before `duplicate_across_scopes` for the same k
 Without `--json`, `--output` prints nothing on success. On a config error it exits 1 and leaves
 the cache as it is. The precmd hook that ran it prints the error once, keeps the last good
 abbreviations, and does not run abx again until the `abx` on `PATH` or the config changes.
-The hook passes a hidden `--bin PATH` with the `abx` it found, so the cache records that file's
-identity, such as a wrapper's, rather than the running binary's.
+The cache records the identity of the `abx` that typing `abx` runs, such as a wrapper or a shim,
+not the running binary's: the `_abx_exe` that the precmd hook exports, when the shell that
+exported it is abx's parent process, else the first `abx` on `PATH`. The hook passes it through
+the environment, not an option, so an older abx can still rebuild the cache after a rollback.
 
 ### `setup`
 
@@ -249,7 +253,7 @@ config does not parse. `bindings` appears only when `.zshrc` loads abx, and
 | `name` | Fails or warns when |
 | --- | --- |
 | `config` | Fail: the config does not parse. Warn: the file does not exist. |
-| `cache` | Fail: `${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh` is missing or unreadable; or the identity on its first line differs from that of the `abx` on `PATH` (else the running binary) and the config, the same comparison the precmd hook makes; or, when doctor runs as the `abx` on `PATH`, its generation differs from the script this config would make. The hint gives the `abx init zsh --output` command, and says when a shell's next prompt rebuilds the cache. Skip: the config does not parse. |
+| `cache` | Fail: `${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh` is missing or unreadable; or the identity on its first line differs from that of the `abx` the shell runs (as `init --output` picks it, else the running binary) and the config, the same comparison the precmd hook makes; or, when doctor runs as the `abx` on `PATH`, its generation differs from the script this config would make. The hint gives the `abx init zsh --output` command, which makes the check pass. Skip: the config does not parse. |
 | `zshrc` | Fail: `${ZDOTDIR:-$HOME}/.zshrc` cannot be read or does not load abx. Warn instead, with no hint, when it has no loader but doctor runs in a shell that loaded abx: a file it sources may load abx. |
 | `shell` | Fail: `_abx_gen` is not in the environment. Skip: `_abx_pid` is not doctor's parent process, so doctor cannot tell. Warn: `_abx_gen` differs from the cache's generation. |
 | `commands` | Warn, once per key: a command abbreviation hides a program on `PATH`. |

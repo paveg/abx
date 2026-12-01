@@ -60,10 +60,6 @@ enum Cmd {
         /// Print the .zshrc snippet that sources the cached script
         #[arg(long)]
         print_loader: bool,
-        /// The abx the shell runs, when it is a wrapper or a shim rather than this binary. The
-        /// cached script passes it
-        #[arg(long, value_name = "PATH", requires = "output", hide = true)]
-        bin: Option<PathBuf>,
     },
     /// Add an abbreviation, or confirm an identical one exists
     Add {
@@ -272,7 +268,7 @@ fn parse_expansion(input: String) -> Result<Expansion, Error> {
 
 fn run(cmd: Cmd, json: bool, p: Paint) -> Result<ExitCode, Error> {
     let done = match cmd {
-        Cmd::Init { shell: Shell::Zsh, output, print_loader, bin } => init(output, print_loader, bin, json),
+        Cmd::Init { shell: Shell::Zsh, output, print_loader } => init(output, print_loader, json),
         Cmd::Add { key, expansion, global, force, dry_run } => {
             let key = parse_key(key)?;
             let expansion = parse_expansion(expansion)?;
@@ -388,7 +384,28 @@ fn current_bin() -> PathBuf {
     std::env::current_exe().and_then(std::fs::canonicalize).unwrap_or_else(|_| PathBuf::from("abx"))
 }
 
-fn init(output: Option<PathBuf>, print_loader: bool, bin: Option<PathBuf>, json: bool) -> Result<(), Error> {
+/// Whether the zsh that sourced the cache started this process. The script exports `_abx_pid`,
+/// that shell's PID, so every process it starts inherits it, but only its children match.
+pub(crate) fn started_by_loader() -> bool {
+    std::env::var("_abx_pid").ok().and_then(|pid| pid.parse().ok())
+        == Some(std::os::unix::process::parent_id())
+}
+
+/// The abx that typing `abx` runs in the shell that started this process, as far as abx can tell:
+/// the one that shell's precmd hook found and exported as `_abx_exe`, when that shell is the
+/// parent, else the first abx on PATH. A wrapper or a shim counts as itself, not as the binary
+/// it runs, and so does an abx the shell has hashed. The hook compares the same file, so `abx init
+/// --output` records it and `abx doctor` checks it.
+pub(crate) fn shell_abx() -> Option<PathBuf> {
+    let hooked = std::env::var_os("_abx_exe").filter(|_| started_by_loader()).map(PathBuf::from);
+    hooked.filter(|p| p.is_absolute() && p.is_file()).or_else(|| {
+        let path: Vec<PathBuf> =
+            std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+        find_executable(&path, "abx")
+    })
+}
+
+fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), Error> {
     if print_loader {
         emit(json, &json!({"loader": zsh::LOADER}), || zsh::LOADER.to_owned());
         return Ok(());
@@ -404,7 +421,7 @@ fn init(output: Option<PathBuf>, print_loader: bool, bin: Option<PathBuf>, json:
     // Taken before the config is read: a change in between makes the next prompt rebuild again,
     // rather than leaving a new identity on old abbreviations. On a bad config the cache stays as
     // it was, and the precmd hook does not retry until a file changes again.
-    let bin = bin.filter(|b| b.exists()).unwrap_or_else(current_bin);
+    let bin = shell_abx().unwrap_or_else(current_bin);
     let identity = zsh::identity(&bin, &config_path);
     let config = Config::load(config_path.clone())?;
     let sync = zsh::Sync { cache: &output, identity: &identity };

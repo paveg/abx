@@ -420,6 +420,32 @@ t_zsh 'p; zmodload -F zsh/files b:zf_rm; zf_rm $HOME/../bin/abx; p; p' PATH=$S/b
 t_sync 'the next prompt rebuilds with the abx left on PATH when the one that built the cache is gone' \
   '0:git status 1:git status 1:git status '
 
+# A wrapper on PATH, as wrapProgram or a version manager makes: the cache records the wrapper,
+# which the hook compares, so the first prompt finds the cache the loader built current.
+t_home wrapper
+mkdir -p $S/real && mv -- $S/bin/abx $S/real/abx &&
+  print -r -- "#!${commands[zsh]:-zsh} -f"$'\n'"exec ${(q)S}/real/abx \"\$@\"" >| $S/bin/abx && chmod +x $S/bin/abx || exit 1
+t_zsh 'p; p'
+t_sync 'with a wrapper on PATH, the first prompt does not rebuild what the loader built' '0:git status 0:git status '
+
+# An older abx, as after a rollback, rejects options it does not know: the hook passes none.
+t_home older
+t_zsh true
+mv -- $S/bin/abx $S/real-abx && print -r -- "#!${commands[zsh]:-zsh} -f"$'\n'"[[ \$# == 4 && \$1\$2\$3 == initzsh--output ]] || { print -u2 -- \"unexpected \$*\"; exit 2 }"$'\n'"exec ${(q)S}/real-abx \"\$@\"" >| $S/bin/abx && chmod +x $S/bin/abx || exit 1
+t_zsh 'p; p'
+t_sync 'the hook rebuilds with an abx that knows no option but --output' '1:git status 1:git status '
+
+# abx hashed before another abx appears earlier on PATH: the shell keeps running the hashed one,
+# and doctor, started from that shell, checks the cache against it, as the hook does.
+t_home hashed
+mkdir -p $S/bin1 $S/spare && cp -- $ABX_BIN $S/spare/abx || exit 1
+t_zsh 'p; zmodload -F zsh/files b:zf_mv; zf_mv $HOME/../spare/abx $HOME/../bin1/abx; p
+  [[ $(abx doctor) == *"init.zsh matches abx and the config"* ]] && print -rn -- "pass "
+  rehash; p; [[ $(abx doctor) == *"init.zsh matches abx and the config"* ]] && print -rn -- "pass"' \
+  PATH=$S/bin1:$S/bin
+t_sync 'doctor in a shell that hashed abx agrees with its hook, before and after rehash' \
+  '0:git status 0:git status pass 1:git status pass'
+
 t_home gone
 t_zsh 'zmodload -F zsh/files b:zf_rm; zf_rm $HOME/../bin/abx; p; p; _abx_sync; print -rn -- $?'
 t_sync 'with no abx left, the precmd hook prints nothing, returns 0 and keeps the abbreviations' \

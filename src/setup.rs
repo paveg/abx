@@ -260,13 +260,12 @@ impl Check {
 }
 
 /// The cache check, and the generation of the cache when it is current. It asks what the precmd
-/// hook asks: whether the cache was built from the abx on PATH and the config as they are now.
-/// When this binary is that abx, it also rebuilds the script in memory and compares generations.
+/// hook asks: whether the cache was built from the abx the shell runs ([`crate::shell_abx`]) and
+/// the config as they are now. When this binary is that abx, it also rebuilds the script in memory
+/// and compares generations. Each hint is a command that makes the check pass.
 fn check_cache(config: &Config, cache: &Path) -> (Check, Option<String>) {
     let running = crate::current_bin();
-    let path: Vec<PathBuf> =
-        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    let on_path = crate::find_executable(&path, "abx");
+    let on_path = crate::shell_abx();
     let bin = on_path.clone().unwrap_or_else(|| running.clone());
     let abx = if on_path.is_some() { "abx".to_owned() } else { zsh::word(&running.to_string_lossy()) };
     let rebuild = format!("{abx} init zsh --output {}", zsh::word(&cache.to_string_lossy()));
@@ -288,9 +287,7 @@ fn check_cache(config: &Config, cache: &Path) -> (Check, Option<String>) {
     let identity = zsh::identity(&bin, &config.path);
     if zsh::recorded_identity(&script) != Some(identity.as_str()) {
         let hint = if on_path.is_some() {
-            format!(
-                "a shell that loads abx rebuilds it at the next prompt; to rebuild it now, run `{rebuild}`"
-            )
+            format!("run `{rebuild}`; a new shell also rebuilds it at its first prompt")
         } else {
             format!("run `{rebuild}`")
         };
@@ -362,8 +359,7 @@ pub fn doctor(json: bool, p: Paint) -> ExitCode {
     // The generated script exports _abx_gen and _abx_pid, the loading shell's PID. Every process
     // that shell starts inherits them, so they count only when that shell started doctor.
     let shell = std::env::var("_abx_gen").ok();
-    let started_by_loader = std::env::var("_abx_pid").ok().and_then(|pid| pid.parse().ok())
-        == Some(std::os::unix::process::parent_id());
+    let started_by_loader = crate::started_by_loader();
     let loaded_here = shell.is_some() && started_by_loader;
 
     let zshrc = zshrc_path();

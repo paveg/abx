@@ -37,6 +37,7 @@ impl Env {
             "ABBR_USER_ABBREVIATIONS_FILE",
             "_abx_gen",
             "_abx_pid",
+            "_abx_exe",
             "NO_COLOR",
         ] {
             cmd.env_remove(var);
@@ -964,8 +965,9 @@ fn doctor_judges_the_cache_by_the_abx_on_path_and_the_config() {
     fs::create_dir_all(&bin_dir).unwrap();
     fs::copy(env!("CARGO_BIN_EXE_abx"), &installed).unwrap();
     let build = |bin: &Path| {
-        let out =
-            output_of_fresh_copy(env.cmd_of(bin, &["init", "zsh", "--output", cache.to_str().unwrap()]));
+        let mut cmd = env.cmd_of(bin, &["init", "zsh", "--output", cache.to_str().unwrap()]);
+        cmd.env("PATH", &bin_dir);
+        let out = output_of_fresh_copy(cmd);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     };
     // doctor run as `bin`, with `installed` the abx on PATH.
@@ -1010,14 +1012,60 @@ fn doctor_judges_the_cache_by_the_abx_on_path_and_the_config() {
         let check = cache_check(&installed);
         assert_eq!(check["status"], "fail", "{change}: {check}");
         let hint = check["hint"].as_str().unwrap();
-        assert!(
-            hint.contains("next prompt")
-                && hint.ends_with(&format!("run `abx init zsh --output {}`", cache.display())),
-            "{change}: {hint}"
+        assert_eq!(
+            hint,
+            format!(
+                "run `abx init zsh --output {}`; a new shell also rebuilds it at its first prompt",
+                cache.display()
+            ),
+            "{change}"
         );
         build(&installed);
         assert_eq!(cache_check(&installed)["status"], "pass", "{change}");
     }
+}
+
+/// `abx init --output` records the abx that typing `abx` runs, which the precmd hook and doctor
+/// compare: the one the hook exported, when the shell that exported it started abx, else the first
+/// one on PATH, even when that is a wrapper around another binary.
+#[test]
+fn init_records_the_abx_the_shell_runs() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let env = Env::new();
+    let cache = env.dir.path().join(".cache/abx/init.zsh");
+    let bin_dir = env.dir.path().join("bin");
+    let wrapper = bin_dir.join("abx");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::write(&wrapper, format!("#!/bin/sh\nexec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_abx"))).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let other = env.dir.path().join("other-abx");
+    fs::copy(env!("CARGO_BIN_EXE_abx"), &other).unwrap();
+    let me = std::process::id();
+    // Each runs the wrapper with it first on PATH, as a child of a shell whose hook exported `exe`.
+    let with = |args: &[&str], exe: Option<&Path>, pid: u32| {
+        let mut cmd = env.cmd_of(&wrapper, args);
+        cmd.env("PATH", &bin_dir).env("_abx_pid", pid.to_string());
+        if let Some(exe) = exe {
+            cmd.env("_abx_exe", exe);
+        }
+        output_of_fresh_copy(cmd)
+    };
+    let init = |exe, pid| {
+        assert!(with(&["init", "zsh", "--output", cache.to_str().unwrap()], exe, pid).status.success());
+    };
+    let doctor = |exe| {
+        let out = with(&["--json", "doctor"], exe, me);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["checks"][1]["status"].clone()
+    };
+
+    init(None, me);
+    assert_eq!(doctor(None), "pass", "the wrapper on PATH, not the binary it runs");
+    assert_eq!(doctor(Some(&other)), "fail");
+    init(Some(&other), me);
+    assert_eq!(doctor(Some(&other)), "pass", "the abx the parent shell's hook found");
+    assert_eq!(doctor(None), "fail");
+    init(Some(&other), me + 1);
+    assert_eq!(doctor(None), "pass", "_abx_exe from a shell that is not the parent does not count");
 }
 
 #[test]
