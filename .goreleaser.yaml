@@ -22,6 +22,9 @@ builds:
 
 archives:
   - formats: [tar.gz]
+    # Unpack into abx_<version>_<os>_<arch>/, so README.md and LICENSE overwrite nothing and the
+    # plugin adds only that directory to PATH. The cask renames the abx inside it to staged_path/abx.
+    wrap_in_directory: true
     builds_info: &file_info
       owner: root
       group: root
@@ -37,21 +40,24 @@ archives:
 changelog:
   use: git
   sort: asc
+  # The regexps match the commit subject alone; GoReleaser adds the SHA when it prints an entry.
+  # Each one starts at the subject's first character, so a type later in a subject ("fix(e2e): ...
+  # in the plugin test: ...") or in a revert ('Revert "feat: ..."') does not match.
   groups:
     - title: Features
-      regexp: '^.*?feat(\(.+\))??!?:.+$'
+      regexp: '^feat(\([^)]+\))?!?:.+$'
       order: 0
     - title: Bug fixes
-      regexp: '^.*?fix(\(.+\))??!?:.+$'
+      regexp: '^fix(\([^)]+\))?!?:.+$'
       order: 1
     - title: Performance
-      regexp: '^.*?perf(\(.+\))??!?:.+$'
+      regexp: '^perf(\([^)]+\))?!?:.+$'
       order: 2
     - title: Other changes
       order: 999
   filters:
     exclude:
-      - '^.*?(chore|ci|docs|style|test)(\(.+\))??!?:.+$'
+      - '^(chore|ci|docs|style|test)(\([^)]+\))?!?:.+$'
 
 homebrew_casks:
   - repository:

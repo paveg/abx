@@ -315,6 +315,17 @@ ok=0
   -r $T/plugin-cache/abx/init.zsh ]] && ok=1
 t_result 'the plugin uses the abx next to it, as a release archive unpacks it' $ok $t_plugin_desc
 
+# A directory named abx next to the plugin is not the binary. PATH must stay as it was.
+mkdir -p $T/dirabx/abx && cp -- $repo/abx.plugin.zsh $T/dirabx/ || exit 1
+PATH=$T/nobin XDG_CACHE_HOME=$T/dirabx-cache ${commands[zsh]:-zsh} -fc \
+  'source $0; print -rn -- $? ${+functions[_abx_expand]} $PATH' $T/dirabx/abx.plugin.zsh \
+  >| $T/plugin.out 2>| $T/plugin.err
+ok=0
+[[ $mapfile[$T/plugin.out] == "0 0 $T/nobin" &&
+  $mapfile[$T/plugin.err] == $'abx: abx is not on PATH; see https://github.com/paveg/abx#install\n' ]] && ok=1
+t_result 'the plugin passes over a directory named abx next to it' $ok \
+  "stdout ${(qqqq)mapfile[$T/plugin.out]}, stderr ${(qqqq)mapfile[$T/plugin.err]}"
+
 # The test above built the cache, so loading must not run abx. This abx leaves a file if it runs.
 print -r -- $'#!/bin/sh\n: >"$0.ran"\nexit 1' >| $T/fakebin/abx && chmod +x $T/fakebin/abx || exit 1
 t_plugin $T/fakebin $repo/abx.plugin.zsh
