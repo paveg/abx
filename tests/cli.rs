@@ -604,9 +604,11 @@ fn setup_prints_the_loader_and_writes_it_only_with_write() {
     assert_eq!(setup(&["--write"])["zshrc"]["loader"], "updated");
     assert_eq!(fs::read_to_string(&zshrc).unwrap(), format!("a\n{}b\n", block(&env)));
 
-    fs::write(&zshrc, "eval \"$(abx init zsh)\"\n").unwrap();
-    assert_eq!(setup(&["--write"])["zshrc"]["loader"], "present");
-    assert_eq!(fs::read_to_string(&zshrc).unwrap(), "eval \"$(abx init zsh)\"\n");
+    for line in ["eval \"$(abx init zsh)\"\n", "source <(abx init zsh)\n", ". =(abx init zsh)\n"] {
+        fs::write(&zshrc, line).unwrap();
+        assert_eq!(setup(&["--write"])["zshrc"]["loader"], "present", "{line}");
+        assert_eq!(fs::read_to_string(&zshrc).unwrap(), line);
+    }
 }
 
 fn inode(path: &Path) -> u64 {

@@ -106,7 +106,9 @@ pub fn find_loader(zshrc: &[u8]) -> Option<Loader> {
         return block;
     }
     let loads = |words: &Vec<String>| match command(words) {
-        [source, file, ..] if source == "source" || source == "." => file.ends_with("abx.plugin.zsh"),
+        [source, file, ..] if (source == "source" || source == ".") && file.ends_with("abx.plugin.zsh") => {
+            true
+        }
         _ => words[0] != "alias" && words.join(" ").contains("abx init zsh"),
     };
     lines(zshrc)
@@ -250,6 +252,15 @@ mod tests {
         assert_eq!(&text[l.span], "source /nix/store/x-abx/share/zsh/plugins/abx/abx.plugin.zsh\n");
         assert!(find_loader(b". ~/abx/abx.plugin.zsh\n").is_some());
         assert!(find_loader(b"# source abx.plugin.zsh\nvim abx.plugin.zsh\n").is_none());
+    }
+
+    #[test]
+    fn sourcing_abx_init_output_counts_as_a_loader() {
+        for line in ["source <(abx init zsh)", ". =(abx init zsh)", "source <(abx init zsh) # abx"] {
+            let text = format!("{line}\n");
+            assert!(find_loader(text.as_bytes()).is_some_and(|l| l.live), "{line}");
+        }
+        assert!(find_loader(b"source ~/.zsh/aliases.zsh\n").is_none());
     }
 
     #[test]
