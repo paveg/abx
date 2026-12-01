@@ -1030,17 +1030,28 @@ fn add_and_rm_refuse_a_config_in_the_nix_store() {
     fs::create_dir_all(env.config().parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&generated, env.config()).unwrap();
     let run = |args: &[&str]| env.cmd(args).env("NIX_STORE_DIR", &store).output().unwrap();
-    for args in [&["--json", "add", "gd", "git diff"][..], &["--json", "rm", "gs"]] {
+    for args in [
+        &["--json", "add", "gd", "git diff"][..],
+        &["--json", "rm", "gs"],
+        &["--json", "add", "gd", "git diff", "--dry-run"],
+        &["--json", "rm", "gs", "--dry-run"],
+    ] {
         let out = run(args);
         assert_eq!(out.status.code(), Some(1), "{args:?}");
         let r: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(r["error"]["code"], "config_in_store", "{r}");
         assert_eq!(r["error"]["path"], json!(env.config()));
     }
+    let mut import = env.cmd(&["--json", "import", "aliases", "--dry-run"]);
+    let mut child =
+        import.env("NIX_STORE_DIR", &store).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"gd='git diff'\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["error"]["code"], "config_in_store");
     let out = run(&["rm", "gs"]);
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.contains("links into the Nix store") && err.contains("programs.abx.settings"), "{err}");
-    assert!(run(&["--json", "add", "gd", "git diff", "--dry-run"]).status.success());
     assert!(
         run(&["--json", "add", "gs", "git status"]).status.success(),
         "an identical abbreviation writes nothing"

@@ -324,7 +324,6 @@ impl Config {
     /// Write the edited document. Does nothing when no edit changed anything.
     pub fn save(&self) -> Result<(), Error> {
         let Some(doc) = &self.doc else { return Ok(()) };
-        check_writable(&self.path)?;
         write_atomic(&self.path, doc.to_string().as_bytes(), true)
             .map_err(|source| Error::Io { path: self.path.clone(), source })
     }
@@ -342,8 +341,10 @@ impl Config {
         }
     }
 
-    /// An error unless abbreviations are written as `[[abbr]]` tables, or not written yet.
+    /// An error unless abx may write the file and abbreviations are written as `[[abbr]]` tables,
+    /// or not written yet. Every edit runs it first, so a dry run refuses what the real run would.
     pub fn check_editable(&mut self) -> Result<(), Error> {
+        check_writable(&self.path)?;
         match self.document()?.get("abbr") {
             Some(abbr) if !abbr.is_array_of_tables() => Err(Error::ConfigUnsupported {
                 path: self.path.clone(),
@@ -477,12 +478,25 @@ fn check_writable_in(path: &Path, store: &Path) -> Result<(), Error> {
         return refuse(path.to_owned());
     }
     let target = link_target(path).map_err(|source| Error::Io { path: path.to_owned(), source })?;
-    // A directory on the way may be the link, as when a whole directory is linked into the store.
-    let resolved = match (target.parent().map(fs::canonicalize), target.file_name()) {
-        (Some(Ok(dir)), Some(name)) => dir.join(name),
-        _ => target.clone(),
-    };
+    let resolved = resolve_dirs(&target);
     if in_store(&target) || in_store(&resolved) { refuse(resolved) } else { Ok(()) }
+}
+
+/// `path` with the links in its directories resolved: the deepest directory that exists,
+/// canonicalized, joined with the names below it that do not exist yet. Any directory on the way
+/// may be a link, as when home-manager links all of `~/.config` into the store and `abx` is not
+/// in it yet; `write_target` would create the rest inside the link's target.
+fn resolve_dirs(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut dir = path;
+    while let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) {
+        missing.push(name);
+        dir = parent;
+        if let Ok(real) = fs::canonicalize(dir) {
+            return missing.iter().rev().fold(real, |p, name| p.join(name));
+        }
+    }
+    path.to_owned()
 }
 
 /// Replace `path` with `contents` in one rename, so readers never see a partial file. Writes
@@ -764,6 +778,9 @@ global = true
         // A whole directory linked into the store.
         symlink(&files, root.join("linked")).unwrap();
         assert_eq!(refused(&root.join("linked/new.toml")), files.join("new.toml"));
+        // ... and the directories below it that write_target would create there.
+        assert_eq!(refused(&root.join("linked/abx/config.toml")), files.join("abx/config.toml"));
+        assert!(!files.join("abx").exists());
 
         let own = root.join("own/config.toml");
         assert!(check_writable_in(&own, &store).is_ok());
