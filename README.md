@@ -151,9 +151,11 @@ If an abbreviation does not expand, run `abx doctor`.
 ## Configuration
 
 abx reads `$ABX_CONFIG`, else `$XDG_CONFIG_HOME/abx/config.toml`, else
-`~/.config/abx/config.toml`. A missing file means no abbreviations. `abx add` and `abx rm` edit
-the file in place and keep your comments. They write through symlinks, so a config in a dotfiles
-repository stays linked. `abx schema` prints the JSON Schema of the file.
+`~/.config/abx/config.toml`. A relative `ABX_CONFIG` names a file in the directory where the
+shell loaded abx, and the shell makes it absolute at its first prompt, so `abx` commands run
+after a `cd` read the same file. A missing file means no abbreviations. `abx add` and `abx rm`
+edit the file in place and keep your comments. They write through symlinks, so a config in a
+dotfiles repository stays linked. `abx schema` prints the JSON Schema of the file.
 
 ### Abbreviations
 

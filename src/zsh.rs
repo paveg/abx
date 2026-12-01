@@ -331,7 +331,8 @@ const UNHOOK: &str = r##"
 ///   shell started them, so all three compare the same file. Passing it in the environment rather
 ///   than as an option keeps the rebuild working with an older abx after a rollback.
 /// - abx reads only exported variables, so only exported ones count. A relative `ABX_CONFIG`
-///   names a file in the directory where the shell loaded abx (`_abx_pwd`).
+///   names a file in the directory where the shell loaded abx (`_abx_pwd`). The hook makes it
+///   absolute, so `abx add` and `abx doctor` read that file too after a `cd`.
 /// - The identity takes every zstat field but the access time and the block counts, which change
 ///   on their own; [`file_id`] writes the same fields. For the cache, the inode is enough: every
 ///   write is a new file renamed over the old one. The first prompt takes the cache as the shell
@@ -346,7 +347,8 @@ const SYNC: &str = r##"
     [[ $exe != '=abx' ]] || return 0
     [[ $exe == $_abx_exe ]] || typeset -gx _abx_exe=$exe
     if [[ ${(t)ABX_CONFIG} == *export* && -n $ABX_CONFIG ]]; then
-      c=$ABX_CONFIG; [[ $c == /* ]] || c=$_abx_pwd/$c
+      [[ $ABX_CONFIG == /* ]] || ABX_CONFIG=$_abx_pwd/$ABX_CONFIG
+      c=$ABX_CONFIG
     elif [[ ${(t)XDG_CONFIG_HOME} == *export* && $XDG_CONFIG_HOME == /* ]]; then
       c=$XDG_CONFIG_HOME/abx/config.toml
     fi

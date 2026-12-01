@@ -511,6 +511,10 @@ mkdir -p $H/proj || exit 1
 t_zsh 'cd proj; print -r -- $'\''[[abbr]]\nkey = "gs"\nexpand = "git show"'\'' >| ../.config/abx/config.toml; p' \
   ABX_CONFIG=.config/abx/config.toml
 t_sync 'a relative ABX_CONFIG keeps naming the file in the directory the shell started in' '1:git show '
+t_zsh 'p; cd proj; abx add gd "git diff" >/dev/null; p; [[ $(abx doctor) == *"init.zsh matches abx and the config"* ]] &&
+  print -rn -- "pass ${_abx_cmd[gd]-} $ABX_CONFIG"' ABX_CONFIG=.config/abx/config.toml
+t_sync 'and abx add and doctor after a cd use that file, which the hook made absolute' \
+  "0:git show 1:git show pass git diff ${H:A}/.config/abx/config.toml"
 
 print -r -- "1..$total"
 exit $(( fails > 0 ))
