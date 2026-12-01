@@ -161,7 +161,7 @@ const WIDGETS: &str = r##"
   # ends at the cursor: text right of it would join the expansion.
   _abx_expand() {
     emulate -L zsh
-    [[ $CONTEXT == start && $RBUFFER != [^[:blank:]]* ]] || return 1
+    [[ $CONTEXT == start && $RBUFFER != [^[:space:]]* ]] || return 1
     local w=${LBUFFER##*@WORD_END@}
     [[ -n $w ]] || return 1
     local pre=${LBUFFER[1,${#LBUFFER}-${#w}]} v r

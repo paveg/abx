@@ -212,6 +212,7 @@ t_type ':'$'\x01''gs'$'\r'
 t_expect 'enter does not expand with text right of the cursor' 'gs:'
 t_ready
 t_line 'expands with a blank right of the cursor' ' x'$'\x01''gs ' 'git status  x' 11
+t_line 'expands with a newline right of the cursor' 'gs'$'\x16\x0a''x'$'\x02\x02'' ' 'git status '$'\n''x' 11
 
 # A continuation line belongs to a heredoc, a quote or a command that is not finished.
 t_type 'cat <<E >/dev/null'$'\r'
