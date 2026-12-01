@@ -96,12 +96,12 @@ shell, or run `unset ABX_CONFIG`, before you run `abx add`.
 
 If home-manager does not write your `.zshrc`, for example because it is a hand-written file in
 your dotfiles, set `enableZshIntegration = false` and load abx yourself. The module links the
-plugin to `abx/abx.plugin.zsh` under `xdg.configHome`, a path that stays the same across
+plugin to `abx/abx.plugin.zsh` under `xdg.dataHome`, a path that stays the same across
 upgrades:
 
 ```zsh
 # After your key bindings and before zsh-syntax-highlighting.
-source "${XDG_CONFIG_HOME:-$HOME/.config}/abx/abx.plugin.zsh"
+source "${XDG_DATA_HOME:-$HOME/.local/share}/abx/abx.plugin.zsh"
 ```
 
 Without the zsh integration nothing exports `ABX_CONFIG`, so abx reads

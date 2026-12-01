@@ -85,8 +85,9 @@ in
     xdg.configFile."abx/config.toml" = lib.mkIf (source != null) { inherit source; };
 
     # A fixed path for a .zshrc that home-manager does not write. The plugin finds the abx next
-    # to the file the link resolves to.
-    xdg.configFile."abx/abx.plugin.zsh".source = "${cfg.package}/share/zsh/plugins/abx/abx.plugin.zsh";
+    # to the file the link resolves to. It goes under xdg.dataHome, not next to the config, so a
+    # configuration that links the whole abx directory under xdg.configHome still builds.
+    xdg.dataFile."abx/abx.plugin.zsh".source = "${cfg.package}/share/zsh/plugins/abx/abx.plugin.zsh";
 
     # abx loads after key bindings (530), compinit (570), plugins, oh-my-zsh and prezto (800 to
     # 900), shell options (950) and the default initContent (1000), and before

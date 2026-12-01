@@ -50,7 +50,8 @@
         # - with configFile from mkOutOfStoreSymlink: abx/config.toml leads out of the store to the
         #   dotfile, and .zshrc exports ABX_CONFIG.
         # - without the zsh integration: .zshrc does not load abx, and a line that sources the
-        #   plugin from its fixed path under xdg.configHome loads abx and binds Space.
+        #   plugin from its fixed path under xdg.dataHome loads abx and binds Space.
+        # - with the whole abx directory under xdg.configHome linked by the user: it builds.
         # - with settings and configFile: evaluation fails.
         #
         # abx doctor passes every check in each shell.
@@ -125,6 +126,10 @@
               # load before it.
               programs.zsh.syntaxHighlighting.enable = lib.mkForce false;
             };
+            # The user links the whole abx directory, which the module must not write into.
+            dirLinked = home {
+              xdg.configFile."abx".source = pkgs.writeTextDir "config.toml" "";
+            };
             # Set both, and building the activation package fails on the module's assertion.
             both = build {
               imports = [ outOfStore ];
@@ -158,6 +163,9 @@
             grep -q ABX_CONFIG ${bare} && fail "without settings, ABX_CONFIG is exported:" -n ${bare}
             [ -e ${withoutSettings.home-files}/cfg/abx/config.toml ] &&
               fail "without settings, the module writes a config:" ${withoutSettings.home-files}/cfg/abx/config.toml
+
+            [ -e ${dirLinked.home-files}/cfg/abx/config.toml ] ||
+              fail "the user's abx directory under xdg.configHome is not linked"
 
             # configFile links abx/config.toml out of the store, to the dotfile, and .zshrc names it.
             [ "$(readlink -m ${withConfigFile.home-files}/cfg/abx/config.toml)" = ${dotfile} ] ||
@@ -196,7 +204,7 @@
             grep -q abx.plugin.zsh ${withoutIntegration.home-files}/.zshrc &&
               fail "without the zsh integration, .zshrc loads abx:" ${withoutIntegration.home-files}/.zshrc
             run ${withoutIntegration.home-files} ${withoutIntegration.home.path} \
-              'source "$HOME/cfg/abx/abx.plugin.zsh"'
+              'source "$HOME/.local/share/abx/abx.plugin.zsh"'
             grep -q '^key = "gs"$' home/cfg/abx/config.toml ||
               fail "configFile from the store is not linked:" home/cfg/abx/config.toml
             [ "$(cat out.txt)" = "gs= nx=nix build" ] && grep -q abx-expand space.txt ||
