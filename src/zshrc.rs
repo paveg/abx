@@ -78,8 +78,8 @@ pub fn commands(line: &str) -> Vec<Vec<String>> {
 }
 
 /// Where `.zshrc` loads abx: a marker block from `abx setup`, or else the first line that runs
-/// `abx init zsh`, such as the loader pasted from `abx init zsh --print-loader`. Comments never
-/// count.
+/// `abx init zsh`, such as the loader pasted from `abx init zsh --print-loader`, or sources
+/// `abx.plugin.zsh`, as the home-manager module does. Comments never count.
 pub struct Loader {
     pub managed: bool,
     pub span: Range<usize>,
@@ -105,9 +105,14 @@ pub fn find_loader(zshrc: &[u8]) -> Option<Loader> {
     if block.as_ref().is_some_and(|b| b.live) {
         return block;
     }
-    let runs_init = |words: &Vec<String>| words[0] != "alias" && words.join(" ").contains("abx init zsh");
+    let loads = |words: &Vec<String>| match command(words) {
+        [source, file, ..] if (source == "source" || source == ".") && file.ends_with("abx.plugin.zsh") => {
+            true
+        }
+        _ => words[0] != "alias" && words.join(" ").contains("abx init zsh"),
+    };
     lines(zshrc)
-        .find(|line| commands(&line.text).iter().any(runs_init))
+        .find(|line| commands(&line.text).iter().any(loads))
         .map(|line| Loader { managed: false, span: line.span, live: true })
         .or(block)
 }
@@ -237,6 +242,25 @@ mod tests {
         let l = find_loader(with_line.as_bytes()).unwrap();
         assert!(!l.managed && l.live, "a live line wins over a dead block");
         assert!(find_loader(b"alias r='abx init zsh'\nx=1 # abx init zsh\n").is_none());
+    }
+
+    #[test]
+    fn sourcing_the_plugin_counts_as_a_loader() {
+        let text = "export ABX_CONFIG=/c\nsource /nix/store/x-abx/share/zsh/plugins/abx/abx.plugin.zsh\n";
+        let l = find_loader(text.as_bytes()).unwrap();
+        assert!(!l.managed && l.live);
+        assert_eq!(&text[l.span], "source /nix/store/x-abx/share/zsh/plugins/abx/abx.plugin.zsh\n");
+        assert!(find_loader(b". ~/abx/abx.plugin.zsh\n").is_some());
+        assert!(find_loader(b"# source abx.plugin.zsh\nvim abx.plugin.zsh\n").is_none());
+    }
+
+    #[test]
+    fn sourcing_abx_init_output_counts_as_a_loader() {
+        for line in ["source <(abx init zsh)", ". =(abx init zsh)", "source <(abx init zsh) # abx"] {
+            let text = format!("{line}\n");
+            assert!(find_loader(text.as_bytes()).is_some_and(|l| l.live), "{line}");
+        }
+        assert!(find_loader(b"source ~/.zsh/aliases.zsh\n").is_none());
     }
 
     #[test]

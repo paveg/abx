@@ -46,6 +46,43 @@ nix profile add github:paveg/abx
 
 The flake also exports `overlays.default`, which adds `pkgs.abx`.
 
+#### home-manager
+
+The flake exports a home-manager module, `homeModules.default` (also `homeManagerModules.default`):
+
+```nix
+# flake.nix: inputs.abx.url = "github:paveg/abx";
+# home-manager: imports = [ inputs.abx.homeModules.default ];
+programs.zsh.enable = true;
+programs.abx = {
+  enable = true;
+  # Optional. Leave it out to keep a config that `abx add` edits.
+  settings.abbr = [
+    { key = "gs"; expand = "git status"; }
+    { key = "G"; expand = "| grep"; global = true; }
+  ];
+};
+```
+
+The module installs abx and loads it in `.zshrc` after compinit, plugins, oh-my-zsh and your
+default `initContent`, and before zsh-syntax-highlighting, so skip `abx setup --write`. After
+`home-manager switch`, the first prompt of each shell, open or new, rebuilds the cache when abx
+or the config changed; no activation step is needed.
+
+- **With `settings`**, the module writes them to `abx/config.toml` under `xdg.configHome`, checks
+  them with `abx check` at build time, and exports `ABX_CONFIG` with that path in `.zshrc`, so
+  abx reads it whatever `XDG_CONFIG_HOME` holds. The file links into the Nix store, so `abx add`
+  and `abx rm` refuse to edit it: change `settings` instead.
+- **Without `settings`**, the module writes no config and exports no `ABX_CONFIG`. abx reads and
+  edits its usual file, `$XDG_CONFIG_HOME/abx/config.toml` or `~/.config/abx/config.toml`.
+
+When you remove `settings`, shells that were open keep the `ABX_CONFIG` the old `.zshrc`
+exported. Their next prompt drops the abbreviations from `settings`, and `abx add` there creates
+a file at that path, `abx/config.toml` under `xdg.configHome`. New shells read the same file
+when `xdg.configHome` is `~/.config` or when `XDG_CONFIG_HOME` names it, as `xdg.enable = true`
+makes it. Otherwise they read `~/.config/abx/config.toml`, so open a new shell, or run
+`unset ABX_CONFIG`, before you run `abx add`.
+
 ### Cargo
 
 abx is not on crates.io yet. Build it with a Rust toolchain:
@@ -114,9 +151,11 @@ If an abbreviation does not expand, run `abx doctor`.
 ## Configuration
 
 abx reads `$ABX_CONFIG`, else `$XDG_CONFIG_HOME/abx/config.toml`, else
-`~/.config/abx/config.toml`. A missing file means no abbreviations. `abx add` and `abx rm` edit
-the file in place and keep your comments. They write through symlinks, so a config in a dotfiles
-repository stays linked. `abx schema` prints the JSON Schema of the file.
+`~/.config/abx/config.toml`. A relative `ABX_CONFIG` names a file in the directory where the
+shell loaded abx, and the shell makes it absolute at its first prompt, so `abx` commands run
+after a `cd` read the same file. A missing file means no abbreviations. `abx add` and `abx rm`
+edit the file in place and keep your comments. They write through symlinks, so a config in a
+dotfiles repository stays linked. `abx schema` prints the JSON Schema of the file.
 
 ### Abbreviations
 
@@ -242,11 +281,20 @@ that expand them.
   looks it up in one or two arrays. Only on a match does it check command position and ask zsh's
   lexer whether the word is inside a quote. No process starts.
 - **Startup.** The loader sources a cached script of about 9 KB for 100 abbreviations and copies
-  the main keymap. It runs `abx` only when the cache does not exist.
-- **Reload.** Before each prompt, a `precmd` hook compares file times with the zsh `-nt` test.
-  When the config or the `abx` binary is newer than the cache, or an upgrade has deleted the
-  `abx` that built it, the hook runs `abx` once to rebuild the cache. Every open shell then
-  sources the new cache at its next prompt.
+  the main keymap. It runs `abx` only when the cache does not exist, or when an abx from before
+  the `precmd` hook below wrote it.
+- **Reload.** Before each prompt, the first one included, a `precmd` hook stats two files: the
+  `abx` that the shell finds on `PATH`, and the config that abx reads, through an exported
+  `ABX_CONFIG` or `XDG_CONFIG_HOME` or else `~/.config`. It compares their inode, size, mode,
+  owner and modification and change times with those of the files the cache was built from.
+  When anything differs, because you edited, created, removed or replaced the config, upgraded
+  or moved `abx`, or exported another `ABX_CONFIG`, the hook runs that `abx` once to rebuild the
+  cache, or only sources it when another shell has already rebuilt it. Every open shell then
+  sources the new cache at its next prompt, and so it does after you rebuild the cache with
+  `abx init zsh --output`. A rebuild that fails, for example on a config error, prints the error
+  once, in the first shell that tries it, and every shell keeps the last good abbreviations and
+  runs no `abx` until a file changes again. When nothing changed,
+  the hook costs a `PATH` lookup and three `stat` calls, and starts no process.
 
 | Key | Effect |
 | --- | --- |
@@ -276,21 +324,21 @@ Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
   position.
 - `abx expand` approximates zsh's lexer. It knows quotes and backslashes but not `$(` or `${`.
   The zsh widget uses zsh's own lexer.
-- The cache records the config path it was built from. After you change `ABX_CONFIG`, delete the
-  cache or run `abx init zsh --output` on it.
-- Live reload compares file times. On a file system with one-second timestamps, an edit in the
-  same second as the cache write waits for the next edit.
-- The `precmd` hook rebuilds the cache with the `abx` that built it, and only when that file is
-  newer than the cache or gone. A release archive's `abx` has the release commit's date. One that
-  replaces the old `abx` triggers no rebuild when the cache is newer than that commit, for example
-  after a config edit between the release and your upgrade. One unpacked into a new directory
-  leaves the old `abx` in place, and the cache keeps its script until you delete the old one.
-  `nix profile upgrade` leaves the old `abx` in the Nix store, where every file has the same date,
-  and old profile generations keep it from garbage collection. Even a config edit rebuilds with it
-  until you delete those generations, for example with `nix profile wipe-history`, and collect
-  garbage. In these cases, run
-  `abx init zsh --output "${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh"`. A Homebrew upgrade
-  removes the previous version, so the next prompt rebuilds the cache.
+- The `precmd` hook compares times to the second. A config or `abx` rewritten in place, keeping
+  its inode and size, in the same second as its previous change goes unnoticed until the next
+  change. A rewrite a second later is noticed, even with the old modification time restored,
+  and so is a new file renamed over the old one, as most editors and installers do.
+- A version manager's shim, such as one from mise or asdf, stays the same file when you switch
+  versions, so the hook does not notice the switch. Run
+  `abx init zsh --output "${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh"` after one.
+- A `.zshrc` loader from an older abx keeps the cache that abx wrote, and that cache's hook
+  compares modification times, which can miss a Nix upgrade. `abx doctor` reports such a cache.
+  Run the command it gives once; `abx setup --write` updates a loader that setup added.
+- The hook needs the `zsh/stat` module, which zsh ships. Without it, the hook checks nothing:
+  run the command above, then start a new shell.
+- Shells that read different configs, through different `ABX_CONFIG` values, share one cache
+  file. A new shell whose config is not the one the cache was last built for rebuilds it at its
+  first prompt. Give each its own `XDG_CACHE_HOME` to avoid that.
 - `abx add` and `abx rm` edit only `[[abbr]]` tables. They read an `abbr = [...]` inline array
   but do not edit it.
 

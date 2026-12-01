@@ -31,13 +31,27 @@ abx does.
 - **JSON ignores presentation.** `--color`, `NO_COLOR` and whether stdout is a terminal change
   human output only. `--json` output is the same bytes either way. Human rendering lives in
   `src/ui.rs` and in the `*_human` functions.
+- **The loader replaces an older cache.** A cache without `_abx_id` comes from an abx before the
+  identity check, and its hook misses a Nix upgrade. `LOADER` rebuilds it at startup, unless the
+  `abx` on `PATH` resolves to the `_abx_bin` that built it, which would write the same kind of
+  cache again at every startup. Any later cache format must keep setting `_abx_id`.
 - **The plugin ends with the loader.** `abx.plugin.zsh` ends with `LOADER` from `src/zsh.rs`,
   byte for byte, and `tests/cli.rs` fails otherwise. Change the loader there, then copy it.
-- **`_abx_gen` and `_abx_pid` stay exported.** The generated script exports `_abx_gen`, the
+- **The hook and `zsh::identity` write the same identity.** `_abx_sync` (`SYNC` in
+  `src/zsh.rs`) and `zsh::file_id` both join the same `zstat`/`stat` fields of the `abx` on
+  `PATH` and the config, with `-` for a missing file. The cache records it on line 1,
+  `# abx <generation> <identity>`, and in `_abx_id`, outside the generation's hash. `abx doctor`
+  compares the same string. A change to one side needs the same change to the other and a case
+  in `tests/e2e/run.zsh`. The hook's fast path is a `PATH` lookup and three `zstat` calls, the third for the cache's inode: keep
+  any new work behind the identity comparison, and keep comments out of the emitted script,
+  which zsh parses at every startup.
+- **`_abx_gen`, `_abx_pid` and `_abx_exe` stay exported.** The generated script exports `_abx_gen`, the
   generation it was built from, and `_abx_pid`, the PID of the shell that sourced it, in the one
-  `typeset -gx` statement it already had. Every process that shell starts inherits both, so
-  `abx doctor` trusts them only when its parent process is that shell. Run from any other
-  process, such as `zsh -f` or vim's `:!`, the shell check is `skip`.
+  `typeset -gx` statement it already had. The precmd hook exports `_abx_exe`, the `abx` it
+  found, only when it changes. Every process that shell starts inherits all three, so `abx
+  doctor` and `abx init` trust them only when their parent process is that shell. Run from any
+  other process, such as `zsh -f` or vim's `:!`, the shell check is `skip` and the `abx` on
+  `PATH` counts.
 
 ## Development
 
@@ -48,7 +62,7 @@ cargo test                        # zsh end-to-end tests skip when zsh is missin
 ABX_REQUIRE_ZSH=1 cargo test      # make a missing zsh a failure, as CI does
 cargo build --release
 zsh -f bench/bench.zsh target/release/abx
-nix flake check                   # build the package and run its tests
+nix flake check                   # build the package, run its tests, check the home-manager module
 nix flake check --all-systems --no-build   # every system's outputs evaluate without a build
 goreleaser release --snapshot --clean   # needs zig and cargo-zigbuild; writes dist/
 ```
@@ -68,7 +82,7 @@ goreleaser release --snapshot --clean   # needs zig and cargo-zigbuild; writes d
 | `tests/cli.rs` | Tests that run the binary. |
 | `tests/e2e/run.zsh` | zpty tests that type into a real interactive zsh, and `abx.plugin.zsh` tests. |
 | `abx.plugin.zsh` | The entry file for zsh plugin managers. |
-| `flake.nix`, `nix/` | The Nix package, overlay and app, and the check that builds the package. |
+| `flake.nix`, `nix/` | The Nix package, overlay, app and home-manager module (`nix/home-manager.nix`), and the checks: one builds the package, `home-manager` evaluates the module and starts zsh from the files it writes. |
 | `.goreleaser.yaml` | Release builds, archives, changelog and the Homebrew cask. |
 | `.github/actions/release-tools` | The pinned zig, cargo-zigbuild and GoReleaser versions. |
 
@@ -140,6 +154,7 @@ effect on JSON. `abx --json` with no command is a usage error.
 | `config_syntax` | The config is not valid TOML or has an unknown field. |
 | `config_invalid` | Bad key, bad expansion, or duplicate key in one scope. |
 | `config_unsupported` | An edit needs `[[abbr]]` tables, but the file uses another form. |
+| `config_in_store` | An edit or `setup` would write a config that is, or links to, a file in the Nix store (`$NIX_STORE_DIR` or `/nix/store`), such as one home-manager writes from `programs.abx.settings`. |
 | `invalid_key` | A `KEY` argument breaks the key rules. |
 | `invalid_expansion` | An `EXPANSION` argument has two cursor markers or a NUL. |
 | `conflict` | The key exists with a different expansion and `--force` was not given. |
@@ -196,8 +211,14 @@ key, and `shadows_command` comes before `duplicate_across_scopes` for the same k
 | `--output FILE` | `{"output": "/abs/FILE", "config": "/path/config.toml", "generation": "16 hex digits", "abbreviations": 12}` |
 | `--print-loader` | `{"loader": "..."}` |
 
-Without `--json`, `--output` prints nothing on success. On a config error it marks an existing
-cache as fresh, so the precmd hook reports the error once and keeps the last good abbreviations.
+Without `--json`, `--output` prints nothing on success. On a config error it exits 1 and leaves
+the cache as it is. The precmd hook that ran it prints the error once and keeps the last good
+abbreviations. It writes the identity it failed on to `<cache>.failed`, so neither it nor any
+other shell runs abx again until the `abx` on `PATH` or the config changes.
+The cache records the identity of the `abx` that typing `abx` runs, such as a wrapper or a shim,
+not the running binary's: the `_abx_exe` that the precmd hook exports, when the shell that
+exported it is abx's parent process, else the first `abx` on `PATH`. The hook passes it through
+the environment, not an option, so an older abx can still rebuild the cache after a rollback.
 
 ### `setup`
 
@@ -208,7 +229,8 @@ cache as fresh, so the precmd hook reports the error once and keeps the last goo
 - `config.change` is `created` (the file was missing and now holds commented examples) or
   `unchanged`.
 - `zshrc.path` is `${ZDOTDIR:-$HOME}/.zshrc`. `zshrc.loader` is `present` (it already loads abx,
-  through the marker block or a line that runs `abx init zsh`), `missing` (no loader and no
+  through the marker block, a line that runs `abx init zsh`, or a line that sources
+  `abx.plugin.zsh`), `missing` (no loader and no
   `--write`), `added` or `updated` (`--write` replaced an older or commented-out marker block).
   Comments never count as a loader, nor does an `alias` that names `abx init zsh`, and a marker
   block counts only when a line in it is not a comment.
@@ -236,7 +258,7 @@ config does not parse. `bindings` appears only when `.zshrc` loads abx, and
 | `name` | Fails or warns when |
 | --- | --- |
 | `config` | Fail: the config does not parse. Warn: the file does not exist. |
-| `cache` | Fail: `${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh` is missing or unreadable, or its generation differs from the script this config and the `abx` binary the cache records would write. The hint says whether the precmd hook rebuilds it at the next prompt. Skip: the config does not parse, or another version of abx built the cache and still exists. |
+| `cache` | Fail: `${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh` is missing or unreadable; or an older abx built it, with no identity on its first line; or the identity on its first line differs from that of the `abx` the shell runs (as `init --output` picks it, else the running binary) and the config, the same comparison the precmd hook makes; or, when doctor runs as the `abx` on `PATH`, its generation differs from the script this config would make. The hint gives the `abx init zsh --output` command, which makes the check pass. Skip: the config does not parse. |
 | `zshrc` | Fail: `${ZDOTDIR:-$HOME}/.zshrc` cannot be read or does not load abx. Warn instead, with no hint, when it has no loader but doctor runs in a shell that loaded abx: a file it sources may load abx. |
 | `shell` | Fail: `_abx_gen` is not in the environment. Skip: `_abx_pid` is not doctor's parent process, so doctor cannot tell. Warn: `_abx_gen` differs from the cache's generation. |
 | `commands` | Warn, once per key: a command abbreviation hides a program on `PATH`. |

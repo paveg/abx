@@ -341,8 +341,10 @@ impl Config {
         }
     }
 
-    /// An error unless abbreviations are written as `[[abbr]]` tables, or not written yet.
+    /// An error unless abx may write the file and abbreviations are written as `[[abbr]]` tables,
+    /// or not written yet. Every edit runs it first, so a dry run refuses what the real run would.
     pub fn check_editable(&mut self) -> Result<(), Error> {
+        check_writable(&self.path)?;
         match self.document()?.get("abbr") {
             Some(abbr) if !abbr.is_array_of_tables() => Err(Error::ConfigUnsupported {
                 path: self.path.clone(),
@@ -418,35 +420,83 @@ fn position(tables: &ArrayOfTables, scope: Scope, key: &Key) -> Option<usize> {
     })
 }
 
+/// The end of `path`'s chain of symlinks, which need not exist.
+fn link_target(path: &Path) -> io::Result<PathBuf> {
+    let mut target = path.to_owned();
+    // Linux gives up on a chain of 40 links (ELOOP).
+    for _ in 0..40 {
+        match fs::read_link(&target) {
+            Ok(next) => target = target.parent().map_or_else(|| next.clone(), |dir| dir.join(&next)),
+            Err(e) if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::NotFound) => {
+                return Ok(target);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other(format!("{}: too many levels of symbolic links", path.display())))
+}
+
 /// The file that writing `path` changes: the end of its chain of symlinks, which need not exist
 /// yet. Creates the directory of a path that is not a link. A link into a missing directory is an
 /// error, so a write never replaces the link itself.
 pub fn write_target(path: &Path) -> io::Result<PathBuf> {
-    let mut target = path.to_owned();
-    // Linux gives up on a chain of 40 links (ELOOP).
-    for _ in 0..40 {
-        let next = match fs::read_link(&target) {
-            Ok(next) => next,
-            Err(e) if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::NotFound) => {
-                let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-                if target == path {
-                    fs::create_dir_all(dir)?;
-                } else if !dir.is_dir() {
-                    let message = format!(
-                        "{} is a symlink to {}, but {} does not exist",
-                        path.display(),
-                        target.display(),
-                        dir.display()
-                    );
-                    return Err(io::Error::new(io::ErrorKind::NotFound, message));
-                }
-                return Ok(target);
-            }
-            Err(e) => return Err(e),
-        };
-        target = target.parent().map_or_else(|| next.clone(), |dir| dir.join(&next));
+    let target = link_target(path)?;
+    let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    if target == path {
+        fs::create_dir_all(dir)?;
+    } else if !dir.is_dir() {
+        let message = format!(
+            "{} is a symlink to {}, but {} does not exist",
+            path.display(),
+            target.display(),
+            dir.display()
+        );
+        return Err(io::Error::new(io::ErrorKind::NotFound, message));
     }
-    Err(io::Error::other(format!("{}: too many levels of symbolic links", path.display())))
+    Ok(target)
+}
+
+/// The Nix store: `$NIX_STORE_DIR`, else `/nix/store`.
+fn nix_store() -> PathBuf {
+    std::env::var_os("NIX_STORE_DIR")
+        .filter(|d| !d.is_empty())
+        .map_or_else(|| "/nix/store".into(), PathBuf::from)
+}
+
+/// An error when writing the config at `path` would write into the Nix store, as when
+/// home-manager's `programs.abx.settings` links it there. Files in the store must never change,
+/// even where its permissions let root or a single-user install write.
+pub fn check_writable(path: &Path) -> Result<(), Error> {
+    check_writable_in(path, &nix_store())
+}
+
+fn check_writable_in(path: &Path, store: &Path) -> Result<(), Error> {
+    let stores = [store.to_owned(), fs::canonicalize(store).unwrap_or_else(|_| store.to_owned())];
+    let in_store = |p: &Path| stores.iter().any(|s| p.starts_with(s));
+    let refuse = |target: PathBuf| Err(Error::ConfigInStore { path: path.to_owned(), target });
+    if in_store(path) {
+        return refuse(path.to_owned());
+    }
+    let target = link_target(path).map_err(|source| Error::Io { path: path.to_owned(), source })?;
+    let resolved = resolve_dirs(&target);
+    if in_store(&target) || in_store(&resolved) { refuse(resolved) } else { Ok(()) }
+}
+
+/// `path` with the links in its directories resolved: the deepest directory that exists,
+/// canonicalized, joined with the names below it that do not exist yet. Any directory on the way
+/// may be a link, as when home-manager links all of `~/.config` into the store and `abx` is not
+/// in it yet; `write_target` would create the rest inside the link's target.
+fn resolve_dirs(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut dir = path;
+    while let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) {
+        missing.push(name);
+        dir = parent;
+        if let Ok(real) = fs::canonicalize(dir) {
+            return missing.iter().rev().fold(real, |p, name| p.join(name));
+        }
+    }
+    path.to_owned()
 }
 
 /// Replace `path` with `contents` in one rename, so readers never see a partial file. Writes
@@ -695,5 +745,49 @@ global = true
         write_atomic(&link, b"new", true).unwrap();
         assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+    }
+
+    /// A stand-in for /nix/store: a directory under a temporary one, never the real store.
+    #[test]
+    fn writes_into_the_nix_store_are_refused() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        // Resolved, as the guard resolves links: macOS temp dirs sit under the /var -> /private/var link.
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let store = root.join("nix/store");
+        let generated = store.join("abc-abx-config.toml");
+        fs::create_dir_all(&store).unwrap();
+        fs::write(&generated, "").unwrap();
+        let refused = |path: &Path| match check_writable_in(path, &store) {
+            Err(Error::ConfigInStore { target, .. }) => target,
+            other => panic!("{}: {other:?}", path.display()),
+        };
+
+        assert_eq!(refused(&generated), generated, "ABX_CONFIG names a store file");
+        assert_eq!(refused(&store.join("gone-abx-config.toml")), store.join("gone-abx-config.toml"));
+
+        // home-manager: ~/.config/abx/config.toml -> store/...-home-manager-files/... -> store file
+        let files = store.join("xyz-home-manager-files");
+        fs::create_dir_all(&files).unwrap();
+        symlink(&generated, files.join("config.toml")).unwrap();
+        let home = root.join("home/.config/abx");
+        fs::create_dir_all(&home).unwrap();
+        symlink(files.join("config.toml"), home.join("config.toml")).unwrap();
+        assert_eq!(refused(&home.join("config.toml")), generated);
+
+        // A whole directory linked into the store.
+        symlink(&files, root.join("linked")).unwrap();
+        assert_eq!(refused(&root.join("linked/new.toml")), files.join("new.toml"));
+        // ... and the directories below it that write_target would create there.
+        assert_eq!(refused(&root.join("linked/abx/config.toml")), files.join("abx/config.toml"));
+        assert!(!files.join("abx").exists());
+
+        let own = root.join("own/config.toml");
+        assert!(check_writable_in(&own, &store).is_ok());
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        fs::write(&own, "").unwrap();
+        symlink(&own, root.join("own-link.toml")).unwrap();
+        assert!(check_writable_in(&root.join("own-link.toml"), &store).is_ok());
+        assert!(!store.join("gone-abx-config.toml").exists(), "the check writes nothing");
     }
 }

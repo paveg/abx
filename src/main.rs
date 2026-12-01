@@ -54,7 +54,7 @@ enum Cmd {
     /// Print the zsh script, or write it to a cache file that reloads itself
     Init {
         shell: Shell,
-        /// Write the script to FILE and enable reloading when the config changes
+        /// Write the script to FILE, which rebuilds itself when abx or the config changes
         #[arg(long, value_name = "FILE", conflicts_with = "print_loader")]
         output: Option<PathBuf>,
         /// Print the .zshrc snippet that sources the cached script
@@ -379,9 +379,30 @@ fn ls_human(config: &Path, abbreviations: &[AbbrJson], p: Paint) -> String {
     out
 }
 
-/// The running binary, as the cache records it for the precmd hook.
+/// The running binary.
 fn current_bin() -> PathBuf {
     std::env::current_exe().and_then(std::fs::canonicalize).unwrap_or_else(|_| PathBuf::from("abx"))
+}
+
+/// Whether the zsh that sourced the cache started this process. The script exports `_abx_pid`,
+/// that shell's PID, so every process it starts inherits it, but only its children match.
+pub(crate) fn started_by_loader() -> bool {
+    std::env::var("_abx_pid").ok().and_then(|pid| pid.parse().ok())
+        == Some(std::os::unix::process::parent_id())
+}
+
+/// The abx that typing `abx` runs in the shell that started this process, as far as abx can tell:
+/// the one that shell's precmd hook found and exported as `_abx_exe`, when that shell is the
+/// parent, else the first abx on PATH. A wrapper or a shim counts as itself, not as the binary
+/// it runs, and so does an abx the shell has hashed. The hook compares the same file, so `abx init
+/// --output` records it and `abx doctor` checks it.
+pub(crate) fn shell_abx() -> Option<PathBuf> {
+    let hooked = std::env::var_os("_abx_exe").filter(|_| started_by_loader()).map(PathBuf::from);
+    hooked.filter(|p| p.is_absolute() && p.is_file()).or_else(|| {
+        let path: Vec<PathBuf> =
+            std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+        find_executable(&path, "abx")
+    })
 }
 
 fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), Error> {
@@ -397,11 +418,13 @@ fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), E
         return Ok(());
     };
     let output = std::path::absolute(&output).map_err(|source| Error::Io { path: output, source })?;
-    // On a bad config, mark the old cache fresh so the precmd hook reports the error once and
-    // keeps the last good abbreviations instead of rerunning abx before every prompt.
-    let config = Config::load(config_path.clone()).inspect_err(|_| touch(&output))?;
-    let bin = current_bin();
-    let sync = zsh::Sync { config: &config_path, cache: &output, bin: &bin };
+    // Taken before the config is read: a change in between makes the next prompt rebuild again,
+    // rather than leaving a new identity on old abbreviations. On a bad config the cache stays as
+    // it was, and the precmd hook does not retry until a file changes again.
+    let bin = shell_abx().unwrap_or_else(current_bin);
+    let identity = zsh::identity(&bin, &config_path);
+    let config = Config::load(config_path.clone())?;
+    let sync = zsh::Sync { cache: &output, identity: &identity };
     let script = zsh::script(&config.abbrs, &config.options, Some(&sync));
     config::write_atomic(&output, script.as_bytes(), false)
         .map_err(|source| Error::Io { path: output.clone(), source })?;
@@ -411,12 +434,6 @@ fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), E
         write_stdout(&to_json(&report));
     }
     Ok(())
-}
-
-fn touch(path: &Path) {
-    if let Ok(file) = std::fs::File::options().write(true).open(path) {
-        let _ = file.set_modified(std::time::SystemTime::now());
-    }
 }
 
 fn read_input(file: Option<&Path>) -> Result<String, Error> {
@@ -537,7 +554,7 @@ fn check(config: &Config) -> Vec<WarningJson> {
     warnings
 }
 
-fn find_executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+pub(crate) fn find_executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     if name.contains('/') {
         return None;
