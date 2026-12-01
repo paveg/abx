@@ -10,7 +10,16 @@ self:
 let
   cfg = config.programs.abx;
   toml = pkgs.formats.toml { };
-  configFile = "${config.xdg.configHome}/abx/config.toml";
+  configPath = "${config.xdg.configHome}/abx/config.toml";
+  # The source of abx/config.toml, or null when the module writes none.
+  source =
+    if cfg.settings != { } then
+      pkgs.runCommand "abx-config.toml" { nativeBuildInputs = [ cfg.package ]; } ''
+        cp ${toml.generate "abx-config.toml" cfg.settings} $out
+        ABX_CONFIG=$out abx check
+      ''
+    else
+      cfg.configFile;
 in
 {
   options.programs.abx = {
@@ -41,8 +50,22 @@ in
         with `abx check` at build time. The zsh integration exports `ABX_CONFIG` with that path,
         so the shell reads this file whatever `XDG_CONFIG_HOME` it has. See
         <https://github.com/paveg/abx#configuration>. The file is in the Nix store, so
-        `abx add` and `abx rm` refuse to edit it. Leave this empty to keep a config that abx
-        edits: then the module writes no config and exports no `ABX_CONFIG`.
+        `abx add` and `abx rm` refuse to edit it. To keep a config that abx edits, set
+        `configFile` instead, or leave both empty: then the module writes no config and exports
+        no `ABX_CONFIG`.
+      '';
+    };
+
+    configFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      example = lib.literalExpression ''config.lib.file.mkOutOfStoreSymlink "''${config.home.homeDirectory}/dotfiles/abx/config.toml"'';
+      description = ''
+        A config file to link to {file}`abx/config.toml` under `xdg.configHome`, instead of
+        `settings`. The zsh integration exports `ABX_CONFIG` with that path, as with `settings`.
+        With {command}`config.lib.file.mkOutOfStoreSymlink`, the link leads out of the Nix store,
+        so `abx add` and `abx rm` edit the file it names, such as one in a dotfiles checkout.
+        Unlike `settings`, the file is not checked at build time.
       '';
     };
 
@@ -50,14 +73,20 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = cfg.settings == { } || cfg.configFile == null;
+        message = "programs.abx: set settings or configFile, not both.";
+      }
+    ];
+
     home.packages = [ cfg.package ];
 
-    xdg.configFile."abx/config.toml" = lib.mkIf (cfg.settings != { }) {
-      source = pkgs.runCommand "abx-config.toml" { nativeBuildInputs = [ cfg.package ]; } ''
-        cp ${toml.generate "abx-config.toml" cfg.settings} $out
-        ABX_CONFIG=$out abx check
-      '';
-    };
+    xdg.configFile."abx/config.toml" = lib.mkIf (source != null) { inherit source; };
+
+    # A fixed path for a .zshrc that home-manager does not write. The plugin finds the abx next
+    # to the file the link resolves to.
+    xdg.configFile."abx/abx.plugin.zsh".source = "${cfg.package}/share/zsh/plugins/abx/abx.plugin.zsh";
 
     # abx loads after key bindings (530), compinit (570), plugins, oh-my-zsh and prezto (800 to
     # 900), shell options (950) and the default initContent (1000), and before
@@ -67,7 +96,7 @@ in
     # PATH and the config with the ones the cache was built from, and rebuilds it when they differ.
     programs.zsh.initContent = lib.mkIf cfg.enableZshIntegration (
       lib.mkOrder 1190 (
-        lib.optionalString (cfg.settings != { }) "export ABX_CONFIG=${lib.escapeShellArg configFile}\n"
+        lib.optionalString (source != null) "export ABX_CONFIG=${lib.escapeShellArg configPath}\n"
         + "source ${cfg.package}/share/zsh/plugins/abx/abx.plugin.zsh"
       )
     );
