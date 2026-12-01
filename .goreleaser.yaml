@@ -22,6 +22,9 @@ builds:
 
 archives:
   - formats: [tar.gz]
+    # Unpack into abx_<version>_<os>_<arch>/, so README.md and LICENSE overwrite nothing and the
+    # plugin adds only that directory to PATH. The cask renames the abx inside it to staged_path/abx.
+    wrap_in_directory: true
     builds_info: &file_info
       owner: root
       group: root
