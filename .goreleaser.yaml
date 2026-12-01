@@ -1,0 +1,77 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# Needs cargo, rustup, zig and cargo-zigbuild on PATH. abx --version reads the version from
+# Cargo.toml, so .github/workflows/release.yml stops a tag that differs from it.
+version: 2
+
+project_name: abx
+
+builds:
+  - builder: rust
+    targets:
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-musl
+      - x86_64-apple-darwin
+      - aarch64-apple-darwin
+    flags:
+      - --release
+      - --locked
+    env:
+      # rustc's default minimum macOS for each target. Without it, zig links for macOS 13.
+      - MACOSX_DEPLOYMENT_TARGET={{ if eq .Arch "arm64" }}11.0{{ else }}10.12{{ end }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - formats: [tar.gz]
+    builds_info: &file_info
+      owner: root
+      group: root
+      mtime: "{{ .CommitDate }}"
+    files:
+      - src: LICENSE
+        info: *file_info
+      - src: README.md
+        info: *file_info
+      - src: abx.plugin.zsh
+        info: *file_info
+
+changelog:
+  use: git
+  sort: asc
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\(.+\))??!?:.+$'
+      order: 0
+    - title: Bug fixes
+      regexp: '^.*?fix(\(.+\))??!?:.+$'
+      order: 1
+    - title: Performance
+      regexp: '^.*?perf(\(.+\))??!?:.+$'
+      order: 2
+    - title: Other changes
+      order: 999
+  filters:
+    exclude:
+      - '^.*?(chore|ci|docs|style|test)(\(.+\))??!?:.+$'
+
+homebrew_casks:
+  - repository:
+      owner: paveg
+      name: homebrew-tap
+    homepage: https://github.com/paveg/abx
+    description: Fish-style abbreviation expansion for zsh
+    # abx holds no token for the tap. GoReleaser only writes dist/homebrew/Casks/abx.rb; the release
+    # workflow attaches it to the release, and paveg/homebrew-tap pulls it with its own GITHUB_TOKEN.
+    skip_upload: true
+    # The binary is not signed or notarized, so Gatekeeper would refuse to run it.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/abx"]
+          end
+    caveats: |
+      Run `abx setup --write` to create the config and load abx from your .zshrc.
+
+release:
+  # A tag such as v0.2.0-rc.1 makes a prerelease, which the tap's "latest release" lookup skips.
+  prerelease: auto

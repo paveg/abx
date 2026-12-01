@@ -20,11 +20,12 @@ jobs:
     name: fmt and clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-30
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
 
@@ -38,23 +39,27 @@ jobs:
     env:
       ABX_REQUIRE_ZSH: "1"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install zsh
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y zsh
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-30
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: zsh --version
       - run: cargo test
 
   bench:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install zsh
         run: sudo apt-get update && sudo apt-get install -y zsh
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-30
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release
       - name: Run benchmark
         shell: bash  # -o pipefail, so a failing bench is not hidden by tee
@@ -62,9 +67,69 @@ jobs:
           zsh -f bench/bench.zsh target/release/abx | tee -a "$GITHUB_STEP_SUMMARY"
           echo "Release binary: $(stat -c %s target/release/abx) bytes." | tee -a "$GITHUB_STEP_SUMMARY"
 
+  goreleaser:
+    name: goreleaser check and snapshot
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/release-tools
+      - run: goreleaser check
+      - run: goreleaser release --snapshot --clean
+      - run: dist/abx_x86_64-unknown-linux-musl/abx --version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: darwin-archives
+          path: dist/*_darwin_*.tar.gz
+          retention-days: 3
+
+  # The macOS binaries are cross-linked on Linux without the macOS SDK. Run both on a Mac.
+  goreleaser-macos:
+    name: snapshot archive on macOS
+    needs: goreleaser
+    runs-on: macos-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: darwin-archives
+      - name: Install Rosetta, which runs the x86_64 binary
+        run: arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+      - name: Check each archive's minimum macOS, run its abx and load its plugin
+        run: |
+          check() {
+            mkdir "$1"
+            tar -xzf ./*_darwin_"$1".tar.gz -C "$1"
+            # otool prints the minimum as "minos" in LC_BUILD_VERSION, and as "version" in the
+            # LC_VERSION_MIN_MACOSX that a binary for macOS before 10.14 has instead.
+            minos=$(otool -l "$1/abx" | awk '/cmd LC_(BUILD_VERSION|VERSION_MIN_MACOSX)$/ {f = 1}
+              f && ($1 == "minos" || $1 == "version") {print $2; exit}')
+            echo "$1: abx needs macOS $minos"
+            if [ "$minos" != "$2" ]; then
+              echo "::error::$1: abx needs macOS $minos, not $2"
+              exit 1
+            fi
+            "$1/abx" --version
+            HOME=$PWD XDG_CACHE_HOME=$PWD/cache-$1 PATH=/usr/bin:/bin \
+              zsh -fc "source $1/abx.plugin.zsh && (( \${+functions[_abx_expand]} ))"
+          }
+          check arm64 11.0
+          check amd64 10.12
+
+  nix:
+    name: nix build and flake check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - run: nix build -L
+      - run: nix flake check -L
+      # Evaluates every system's outputs, so evaluation must not build anything.
+      - run: nix flake check --all-systems --no-build
+
   ci-passed:
     if: always()
-    needs: [lint, test, bench]
+    needs: [lint, test, bench, goreleaser, goreleaser-macos, nix]
     runs-on: ubuntu-latest
     steps:
       - name: Require every job to succeed

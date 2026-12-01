@@ -16,6 +16,7 @@ if [[ ! -x ${ABX_BIN-} ]]; then
   exit 1
 fi
 ABX_BIN=${ABX_BIN:A}
+repo=${0:A:h:h:h}
 T=$(mktemp -d "${TMPDIR:-/tmp}/abx-e2e.XXXXXX") || exit 1
 T=${T:A}
 trap 'zpty -d abx 2>/dev/null; rm -rf -- $T' EXIT
@@ -166,7 +167,9 @@ t_line() {
   t_expect "$1" "${@[3,-1]}"
 }
 
-if ! zpty abx "${(q)commands[zsh]:-zsh} -d -i"; then
+# exec: otherwise a forked copy of this script waits on zsh and, when zpty -d ends it, runs the
+# EXIT trap above, which deletes $T under the tests that follow.
+if ! zpty abx "exec ${(q)commands[zsh]:-zsh} -d -i"; then
   print -r -- "Bail out! cannot start zsh under zpty"
   exit 1
 fi
@@ -288,5 +291,83 @@ t_result 'the next prompt rebuilds a cache whose abx is gone' $rebuilt \
   "got: ${(M)${(f)mapfile[$cache]}:#*_abx_bin=*}"
 
 zpty -d abx
+
+# abx.plugin.zsh, sourced by `zsh -f` with only the PATH given. $2 is the plugin file. The shell
+# prints 1 when the abx functions exist, then the abx it found.
+t_plugin() {
+  PATH=$1 XDG_CACHE_HOME=$T/plugin-cache ${commands[zsh]:-zsh} -fc \
+    'source $0; print -rn -- ${+functions[_abx_expand]} ${commands[abx]-}' $2 >| $T/plugin.out 2>| $T/plugin.err
+  t_plugin_status=$?
+  t_plugin_desc="status $t_plugin_status, stdout ${(qqqq)mapfile[$T/plugin.out]}, stderr ${(qqqq)mapfile[$T/plugin.err]}"
+}
+mkdir -p $T/nobin $T/archive $T/fakebin || exit 1
+
+t_plugin $T/nobin $repo/abx.plugin.zsh
+integer ok=0
+err=$mapfile[$T/plugin.err]
+[[ $t_plugin_status == 0 && $mapfile[$T/plugin.out] == 0 && $err == 'abx: '*$'\n' && $err != *$'\n'?* ]] && ok=1
+t_result 'the plugin without abx prints one line to stderr and loads nothing' $ok $t_plugin_desc
+
+cp -- $repo/abx.plugin.zsh $ABX_BIN $T/archive/ || exit 1
+t_plugin $T/nobin $T/archive/abx.plugin.zsh
+ok=0
+[[ $t_plugin_status == 0 && $mapfile[$T/plugin.out] == "1 $T/archive/abx" && -z $mapfile[$T/plugin.err] &&
+  -r $T/plugin-cache/abx/init.zsh ]] && ok=1
+t_result 'the plugin uses the abx next to it, as a release archive unpacks it' $ok $t_plugin_desc
+
+# The test above built the cache, so loading must not run abx. This abx leaves a file if it runs.
+print -r -- $'#!/bin/sh\n: >"$0.ran"\nexit 1' >| $T/fakebin/abx && chmod +x $T/fakebin/abx || exit 1
+t_plugin $T/fakebin $repo/abx.plugin.zsh
+ok=0
+[[ $t_plugin_status == 0 && $mapfile[$T/plugin.out] == "1 $T/fakebin/abx" && ! -e $T/fakebin/abx.ran ]] && ok=1
+t_result 'the plugin runs no abx when the cache is fresh' $ok $t_plugin_desc
+
+# Options and paths the plugin and the loader must survive.
+mkdir -p "$T/arch dir" $T/noexec || exit 1
+cp -- $repo/abx.plugin.zsh $ABX_BIN "$T/arch dir/" && cp -- $ABX_BIN $T/noexec/abx && chmod -x $T/noexec/abx ||
+  exit 1
+PATH=$T/nobin XDG_CACHE_HOME=$T/ws-cache ${commands[zsh]:-zsh} -fc \
+  'setopt sh_word_split; source "$0"; print -rn -- ${+functions[_abx_expand]}' "$T/arch dir/abx.plugin.zsh" \
+  >| $T/plugin.out 2>| $T/plugin.err
+ok=$(( $? == 0 ))
+[[ $mapfile[$T/plugin.out] == 1 ]] || ok=0
+t_result 'the plugin loads from a directory with a space under sh_word_split' $ok "stderr: $mapfile[$T/plugin.err]"
+$ABX_BIN init zsh --print-loader >| $T/loader.zsh || exit 1
+PATH=${ABX_BIN:h} XDG_CACHE_HOME="$T/ws cache" ${commands[zsh]:-zsh} -fc \
+  'setopt sh_word_split; source $0; print -rn -- ${+functions[_abx_expand]}' $T/loader.zsh \
+  >| $T/plugin.out 2>| $T/plugin.err
+ok=0
+[[ $mapfile[$T/plugin.out] == 1 && -r "$T/ws cache/abx/init.zsh" ]] && ok=1
+t_result 'the loader writes a cache path with a space under sh_word_split' $ok "stderr: $mapfile[$T/plugin.err]"
+(cd $T/archive && PATH=. XDG_CACHE_HOME=$T/rel-cache ${commands[zsh]:-zsh} -fc \
+  'source $0; print -rn -- ${+functions[_abx_expand]}' $repo/abx.plugin.zsh) >| $T/plugin.out 2>| $T/plugin.err
+ok=0
+[[ $mapfile[$T/plugin.out] == 1 ]] && ok=1
+t_result 'the plugin finds abx through a relative PATH entry' $ok "stderr: $mapfile[$T/plugin.err]"
+PATH=$T/noexec XDG_CACHE_HOME=$T/noexec-cache ${commands[zsh]:-zsh} -fc \
+  'source $0; print -rn -- ${+functions[_abx_expand]}' $T/archive/abx.plugin.zsh >| $T/plugin.out 2>| $T/plugin.err
+ok=0
+[[ $mapfile[$T/plugin.out] == 1 && -z $mapfile[$T/plugin.err] ]] && ok=1
+t_result 'the plugin passes over an abx on PATH that cannot run' $ok "stderr: $mapfile[$T/plugin.err]"
+# Looking abx up must not read every PATH directory into the command hash table, as an
+# interactive shell does when it looks up a command by name.
+PATH=$T/noexec:${ABX_BIN:h}:$PATH XDG_CACHE_HOME=$T/noexec-cache ${commands[zsh]:-zsh} -fic \
+  'source $0; hash' $repo/abx.plugin.zsh </dev/null >| $T/plugin.out 2>| $T/plugin.err
+hashed=(${(f)mapfile[$T/plugin.out]})
+t_result 'the plugin hashes no more than abx' $(( ${#hashed} <= 1 )) \
+  "${#hashed} hashed commands, first ${(qqqq)hashed[1]-}, stderr: ${(qqqq)mapfile[$T/plugin.err]}"
+
+# An uninstall leaves no abx at all. The precmd hook returns 0 and the shell keeps its abbreviations.
+mkdir -p $T/gone && cp -- $ABX_BIN $T/gone/abx &&
+  print -r -- $'[[abbr]]\nkey = "gs"\nexpand = "git status"' >| $T/gone.toml || exit 1
+env -i HOME=$T/gone TERM=dumb PATH=$T/gone ABX_CONFIG=$T/gone.toml XDG_CACHE_HOME=$T/gone-cache \
+  T_G=$T/gone ${commands[zsh]:-zsh} -fc 'source $0; zmodload -F zsh/files b:zf_rm
+  zf_rm -f -- $T_G/abx; _abx_sync 2>/dev/null; print -rn -- "$?|${_abx_cmd[gs]-}"' $T/loader.zsh \
+  >| $T/gone.out 2>| $T/gone.err
+ok=0
+[[ $mapfile[$T/gone.out] == '0|git status' ]] && ok=1
+t_result 'the precmd hook returns when no abx is left' $ok \
+  "stdout ${(qqqq)mapfile[$T/gone.out]}, stderr ${(qqqq)mapfile[$T/gone.err]}"
+
 print -r -- "1..$total"
 exit $(( fails > 0 ))

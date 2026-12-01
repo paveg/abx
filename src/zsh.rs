@@ -50,6 +50,7 @@ pub struct Sync<'a> {
 pub const LOADER: &str = r##"# abx: fish-style abbreviations. Sources the cached script and runs abx only
 # when the cache is missing; the script regenerates itself when the config changes.
 () {
+  emulate -L zsh
   local cache=${XDG_CACHE_HOME:-$HOME/.cache}/abx/init.zsh
   [[ -r $cache ]] || abx init zsh --output $cache || return
   source $cache
