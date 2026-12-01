@@ -351,8 +351,11 @@ Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
 - abx binds its keys in the `emacs` and `viins` keymaps. A key binding made after abx loads
   replaces abx for that key.
 - `highlight_expanded` does not mark an expansion made by Enter.
-- Nothing expands on a continuation line, so a command typed over several lines, such as a
-  `for` loop or a line ended by `\` or `|`, expands only on its first line.
+- Nothing expands on a continuation line, the line zsh reads after Enter when a command is not
+  finished, such as the next line of a `for` loop or of a line ended by `\` or `|`.
+- A command of several lines brought back into one buffer, by Esc+Q (`push-line-or-edit`),
+  history or Ctrl+V Ctrl+J, is one line at the primary prompt. There the first word after `\`
+  and a newline counts as command position, and a word in a heredoc body can expand.
 - `abx expand` approximates zsh's lexer. It knows quotes and backslashes but not `$(` or `${`.
   The zsh widget uses zsh's own lexer.
 - `abx expand` treats LINE as a whole line at the primary prompt with the cursor at its end. It

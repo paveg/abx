@@ -212,6 +212,11 @@ t_type ':'$'\x01''gs'$'\r'
 t_expect 'enter does not expand with text right of the cursor' 'gs:'
 t_ready
 t_line 'expands with a blank right of the cursor' ' x'$'\x01''gs ' 'git status  x' 11
+t_line 'expands with a separator right of the cursor' ';ls'$'\x01''gs ' 'git status ;ls' 11
+t_line 'expands with a closing parenthesis right of the cursor' '()'$'\x02''gs ' '(git status )' 12
+t_type ';true'$'\x01''gs'$'\r'
+t_expect 'enter expands with a separator right of the cursor' 'git status;true'
+t_ready
 t_line 'expands with a newline right of the cursor' 'gs'$'\x16\x0a''x'$'\x02\x02'' ' 'git status '$'\n''x' 11
 
 # A continuation line belongs to a heredoc, a quote or a command that is not finished.
