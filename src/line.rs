@@ -96,6 +96,12 @@ struct Context {
     after_for: bool,
     /// Inside `for (( ))`: `))` closes it.
     arithmetic: bool,
+    /// zsh's lexer splits a `(` at the start of a word off as its own word here, although the
+    /// word is not a command: after a closing `]]` or `))`, after `repeat` and its count, after
+    /// `for NAME`, and at the start of an array's line.
+    paren_splits: bool,
+    /// Inside `[[ ]]`: a `(` followed by a blank is a group of its own.
+    test: bool,
 }
 
 impl Lexer<'_> {
@@ -198,6 +204,10 @@ impl Lexer<'_> {
                             open |= !self.substitution(&mut word, ')');
                             continue;
                         }
+                        return op("(");
+                    }
+                    if start && (cx.paren_splits || cx.test && matches!(self.chars.peek(), Some(' ' | '\t')))
+                    {
                         return op("(");
                     }
                     if cx.command_position && word.ends_with('=') && is_assignment(&word) {
@@ -324,32 +334,41 @@ impl Lexer<'_> {
         let mut depth = 0;
         let mut case = 0;
         let mut bare = String::new();
-        // The last non-blank character before the current bare word. `case` and `esac` count
-        // only as the first word of a command, so `$(ls case.txt)` stays an argument.
+        // `case` and `esac` count only as a command's first word, so `$(ls case.txt)` stays an
+        // argument. lead is the last non-blank character before the current bare word: `k`
+        // after a keyword such as `then`, `a` after any other word, `g` after a `(` glued to a
+        // word, as in the glob qualifier `ls(case)`.
         let mut lead = '(';
-        let mut starts_command = true;
+        let mut previous = '(';
+        let (mut case_here, mut esac_here) = (true, true);
         while let Some(c) = self.chars.next() {
             if c.is_alphanumeric() || c == '_' {
                 if bare.is_empty() {
-                    starts_command = matches!(lead, '(' | ';' | '&' | '|' | '\n');
+                    case_here = matches!(lead, '(' | ';' | '&' | '|' | '\n' | '{' | '!' | 'k');
+                    esac_here = case_here || matches!(lead, ')' | '}');
                 }
                 bare.push(c);
+                lead = 'a';
             } else {
-                if starts_command && (c.is_whitespace() || matches!(c, ';' | '&' | '|' | ')')) {
+                if !bare.is_empty() {
+                    let ends = c.is_whitespace() || matches!(c, ';' | '&' | '|' | ')');
                     match bare.as_str() {
-                        "case" => case += 1,
-                        "esac" if case > 0 => case -= 1,
+                        "case" if ends && case_here => case += 1,
+                        "esac" if ends && esac_here && case > 0 => case -= 1,
                         _ => {}
                     }
+                    if ends && case_here && KEYWORDS.contains(&bare.as_str()) {
+                        lead = 'k';
+                    }
+                    bare.clear();
                 }
-                bare.clear();
-                starts_command = false;
+                if c == '(' && !matches!(previous, ' ' | '\t' | '\n' | '(' | ';' | '&' | '|') {
+                    lead = 'g';
+                } else if !matches!(c, ' ' | '\t') {
+                    lead = c;
+                }
             }
-            if c.is_alphanumeric() || c == '_' {
-                lead = 'a';
-            } else if !matches!(c, ' ' | '\t') {
-                lead = c;
-            }
+            previous = c;
             if c == close && depth == 0 && (close != ')' || case == 0) {
                 word.push(c);
                 return true;
@@ -481,28 +500,64 @@ fn walk(before: &str) -> Option<bool> {
     let mut region = None;
     let mut redirect = false;
     let mut after_for = false;
+    // zsh's lexer splits off a `(` that starts a word after a closing `]]` or `))`, within two
+    // words after `repeat`, and right after `for NAME`, where it opens the word list.
+    let mut closed = false;
+    let mut nested = 0u32;
+    let mut after_repeat = 0u8;
+    let mut after_loop = 0u8;
+    let mut last_was_separator = false;
     while let Some(Token { text, open }) = lexer.next(Context {
         command_position: region.is_none() && !redirect && matches!(position, Position::Command),
         after_for: std::mem::take(&mut after_for),
         arithmetic: region == Some(Region::Arithmetic),
+        paren_splits: std::mem::take(&mut closed)
+            || region.is_none() && (after_repeat > 0 || after_loop == 1)
+            || region == Some(Region::Array) && last_was_separator,
+        test: region == Some(Region::Test),
     }) {
         if open {
             return None;
         }
         let token = text.as_str();
         after_for = region.is_none() && token == "for";
+        last_was_separator = token == ";";
+        let word_list = after_loop == 1;
+        after_repeat = after_repeat.saturating_sub(1);
+        after_loop = after_loop.saturating_sub(1);
         if let Some(r) = region {
             match (r, token) {
                 (Region::Test, "]]") | (Region::Arithmetic, "))") => {
                     region = None;
                     position = Position::Argument;
+                    closed = true;
                 }
+                // After a newline in an array, zsh's lexer splits `(a|b)` into words.
+                (Region::Array, "(") => nested += 1,
+                (Region::Array, ")") if nested > 0 => nested -= 1,
                 (Region::Array, ")") => region = None,
                 _ => {}
             }
             continue;
         }
-        if CONTROL_OPERATORS.contains(&token) {
+        if token.starts_with("((") && token.ends_with("))") {
+            // `while (( i < 3 )) ( ...`: a `(` after the arithmetic is a subshell.
+            closed = true;
+        }
+        if matches!(position, Position::Command) && !redirect {
+            match token {
+                "repeat" => after_repeat = 2,
+                "for" | "foreach" | "select" => after_loop = 2,
+                _ => {}
+            }
+        }
+        if token == "(" && word_list {
+            // `for f (a b) cmd`: the word list, then the command.
+            region = Some(Region::Array);
+            position = Position::Command;
+        } else if token == "(" && !redirect {
+            position = Position::Command;
+        } else if CONTROL_OPERATORS.contains(&token) {
             position = Position::Command;
             redirect = false;
         } else if token == "((" {
@@ -516,6 +571,10 @@ fn walk(before: &str) -> Option<bool> {
         } else {
             (position, region) = step(position, token);
         }
+    }
+    if region == Some(Region::Arithmetic) {
+        // zsh's lexer reads `for ((`'s words up to `;`, so no word of its own ends the text.
+        return None;
     }
     Some(region.is_none() && !redirect && matches!(position, Position::Command | Position::Options(_)))
 }
@@ -557,7 +616,10 @@ fn step(position: Position, word: &str) -> (Position, Option<Region>) {
 /// `NAME=value` or `NAME+=value`, which sets a variable for the command after it.
 fn is_assignment(word: &str) -> bool {
     let Some((name, _)) = word.split_once('=') else { return false };
-    let mut chars = name.strip_suffix('+').unwrap_or(name).chars();
+    let name = name.strip_suffix('+').unwrap_or(name);
+    // `name[key]=value` sets an element.
+    let name = name.split_once('[').filter(|(_, key)| key.ends_with(']')).map_or(name, |(n, _)| n);
+    let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
         && chars.all(|c| c.is_alphanumeric() || c == '_')
 }
@@ -822,6 +884,15 @@ mod tests {
             "x=(\"$(echo \"a)b\")\" c) ",
             "x=$(case a in a) echo b;; esac) ",
             "cat $(ls case.txt); ",
+            "repeat 3 ( ",
+            "if [[ -n $x ]] ( ",
+            "while (( i < 3 )) ( ",
+            "for f (a b) ",
+            "assoc[key]=(a b) ",
+            "x=$(if true; then case x in a) echo;; esac; fi) ",
+            "x=$(time case x in a) echo;; esac) ",
+            "x=$(case x in a) { echo; } esac) ",
+            "echo $(ls(case)); ",
             "{x=1 ",
             "if true; then {command ",
             "x=*.<-> ",
@@ -840,6 +911,10 @@ mod tests {
         }
         for before in [
             "<1-10>.txt ",
+            "for f (",
+            "echo for f (",
+            "echo repeat 3 (",
+            "case x in a) ls; x=(\ny=(b)\n",
             "x=(a\n(b|c) ",
             "for (( ",
             "for (( k = 0; k < 3; ",
@@ -910,6 +985,7 @@ mod tests {
         for input in [
             "echo \"foo G",
             "diff <(sort a G",
+            "for (( i = 0; i < G",
             "vim =(ls G",
             "ls *.(c|h G",
             "local a=(x G",
@@ -919,6 +995,11 @@ mod tests {
             "echo foo\\ G",
         ] {
             assert_eq!(reason(input), Reason::Quoted, "{input:?}");
+        }
+        for input in
+            ["for f (a G", "select f (G", "[[ -n $a && ( -n G", "assoc[key]=(a G", "arr=(\n  one\n  (G"]
+        {
+            assert!(expanded(input).is_some(), "{input:?}");
         }
         for input in ["echo \"a\" G", "echo 'it'\\''s' G", "echo \\\\ G", "echo \"a\\\"b\" G"] {
             assert!(expanded(input).is_some(), "{input:?}");

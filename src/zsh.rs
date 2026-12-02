@@ -132,33 +132,66 @@ const WIDGETS: &str = r##"
   # to the last control operator k when no word on the way could open a region. So a long line
   # costs a few searches, not a step per word. c matches a control operator, e also () and ((,
   # and o a word that may open a region.
+  # Set z to the index of the ) that closes the array whose first word is at $1. After a newline
+  # in an array, ${(z)} splits a glob group such as (a|b) into words, so a ( or name=( word
+  # nests. Past the end when it is still open.
+  _abx_close() {
+    integer a=$1 b=1 g
+    while (( b )); do
+      z=${lex[(ib:a:)\)]} g=${lex[(ib:a:)(\(|*=\()]}
+      if (( g < z )); then b+=1 a=g+1; else b=b-1 a=z+1; fi
+      (( z <= $#lex )) || return
+    done
+  }
   _abx_cmdpos() {
     local t u s=c p q l c=@CONTROL_PATTERN@ e=@STOP_PATTERN@ o='(\[\[|\(\(|*=\()'
-    integer x=0 r=0 n=$1 i j k m f g h a b
+    integer x=0 r=0 n=$1 i j k m f g h z
     i=1
     if (( n > 2 )); then
-      # Start after the last control operator that no region spans. Of each kind of region,
-      # the last opener before j closes last, so three searches tell whether j is inside one;
-      # if it is, step back before that opener.
+      # Start after the last control operator j that no region spans. In valid shell only &&
+      # and || sit inside [[ ]], and only ; (or a newline) inside (( )), an array or a for
+      # NAME ( ) word list, so j's kind says which regions to check. Of each kind, the last
+      # opener before j closes last, so a few searches tell whether j is inside one; if it is,
+      # step back before that opener.
       k=${lex[(Ib:n:)$~c]}
       j=k
       while (( j )); do
         h=0
-        g=${lex[(Ib:j:)\[\[]}
-        (( g )) && f=g h=${lex[(ib:g:)\]\]]}
-        g=${lex[(Ib:j:)\(\(]}
-        (( g )) && { m=${lex[(ib:g:)\)\)]}; (( m > h )) && f=g h=m }
-        g=${lex[(Ib:j:)*=\(]}
-        if (( g )); then
-          # When a ( or name=( word nests inside the array, or the array may sit inside another,
-          # treat it as open, to be safe.
-          m=${lex[(ib:g+1:)\)]} a=${#${(M)lex[1,g-1]:#(\(|*=\()}} b=${#${(M)lex[1,g-1]:#\)}}
-          (( ${lex[(ib:g+1:)(\(|*=\()]} < m || a > b )) && m=$#lex+1
-          (( m > h )) && f=g h=m
-        fi
+        case $lex[j] in
+          ('&&'|'||')
+            g=${lex[(Ib:j:)\[\[]}
+            (( g )) && f=g h=${lex[(ib:g:)\]\]]} ;;
+          (';')
+            g=${lex[(Ib:j:)\(\(]}
+            (( g )) && f=g h=${lex[(ib:g:)\)\)]}
+            g=${lex[(Ib:j:)(for|foreach|select)]}
+            if (( g )) && [[ $lex[g+2] == '(' ]]; then
+              m=${lex[(ib:g+2:)\)]}
+              (( m > h )) && f=g h=m
+            fi
+            g=${lex[(Ib:j:)*=\(]}
+            if (( g )) && [[ $LBUFFER == *$'\n'* ]]; then
+              # After a newline inside an array, ${(z)} splits name=( and ( words, so arrays
+              # can nest and the last one need not be the outermost: go over the outermost
+              # arrays from the start, each jumping to its closing ), to find one spanning j.
+              g=${lex[(i)*=\(]}
+              while (( g < j )); do
+                _abx_close $(( g + 1 ))
+                (( z > j )) && break
+                g=${lex[(ib:z:)*=\(]}
+              done
+              (( g < j && z > h )) && f=g h=z
+            elif (( g )); then
+              _abx_close $(( g + 1 ))
+              (( z > h )) && f=g h=z
+            fi ;;
+        esac
         (( h < j )) && { i=j+1; break }
+        # Two steps back at most; past that, walk from the start, which costs one pass.
+        (( ++r > 2 )) && break
         j=${lex[(Ib:f:)$~c]}
       done
+      r=0
       m=0
     fi
     for (( ; i <= n; i++ )); do
@@ -166,15 +199,7 @@ const WIDGETS: &str = r##"
         case $x in
           (1) j=${lex[(ib:i:)\]\]]} ;;
           (2) j=${lex[(ib:i:)\)\)]} ;;
-          (*)
-            # After a newline in an array, ${(z)} splits a glob group such as (a|b) into
-            # words, so a ( or name=( word nests.
-            a=i b=1
-            while (( b )); do
-              j=${lex[(ib:a:)\)]} g=${lex[(ib:a:)(\(|*=\()]}
-              if (( g < j )); then b+=1 a=g+1; else b=b-1 a=j+1; fi
-              (( j <= n )) || break
-            done ;;
+          (*) _abx_close i; j=z ;;
         esac
         (( j <= n )) || return 1
         (( x == 3 )) || s=n
@@ -187,6 +212,13 @@ const WIDGETS: &str = r##"
         ('()') [[ $lex[i-1] == *= ]] || s=c r=0; continue ;;
         (@CONTROL@) s=c r=0; continue ;;
         ('((') x=2; continue ;;
+        # zsh's lexer splits off this ( only where it starts a subshell, or for NAME's word list.
+        ('(')
+          if (( i > 2 )) && [[ $lex[i-2] == (for|foreach|select) ]] &&
+            [[ i -eq 3 || $lex[i-3] == ($~c|\(|\{|\!|then|else|elif|do|if|while|until|time) ]]; then
+            x=3
+          fi
+          s=c r=0; continue ;;
       esac
       if (( r )); then r=0; continue; fi
       if [[ $s == n ]]; then
@@ -232,7 +264,10 @@ const WIDGETS: &str = r##"
         (@KEYWORDS@|'(') ;;
         ('[[') x=1 ;;
         ([[:alpha:]_]*=*)
-          if [[ ${${t%%=*}%+} == *[^[:alnum:]_]* ]]; then
+          # name[key]=value sets an element.
+          u=${${t%%=*}%+}
+          [[ $u == *\[*\] ]] && u=${u%%\[*}
+          if [[ $u == *[^[:alnum:]_]* ]]; then
             s=n
           elif [[ $t == "${t%%=*}=(" ]]; then
             x=3
@@ -563,7 +598,7 @@ fn widgets(options: &Options) -> String {
         // the `)` that closes a group.
         .replace("@WORD_CHAR@", &format!("[^[:space:]{}]", quote(&format!("{right_separators})"))))
         .replace("@CONTROL_PATTERN@", &control_pattern(&[]))
-        .replace("@STOP_PATTERN@", &control_pattern(&["()", "(("]))
+        .replace("@STOP_PATTERN@", &control_pattern(&["()", "((", "("]))
         .replace("@CONTROL@", &CONTROL_OPERATORS.iter().map(|o| quote(o)).collect::<Vec<_>>().join("|"))
         .replace("@PRECOMMANDS@", &precommands.join("\n"))
         .replace("@KEYWORDS@", &keywords.join("|"))

@@ -206,6 +206,18 @@ t_line 'expands right after a pipe' 'a|gs ' 'a|git status ' 13
 # abx expand walks its own split of the line, so both must agree. Each entry is the text typed
 # before gs, then 1 when gs expands there.
 cmdpos_cases=(
+  'repeat 3 ( ' 1
+  'if [[ -n $x ]] ( ' 1
+  'while (( i < 3 )) ( ' 1
+  'for f (a b) ' 1
+  'for f (' 0
+  'echo for f (' 0
+  'assoc[key]=(a b) ' 1
+  $'case x in a) ls; x=(\ny=(b)\n' 0
+  'x=$(if true; then case x in a) echo;; esac; fi) ' 1
+  'x=$(case x in a) esac) ' 1
+  'x=$({ case x in a) echo;; esac }) ' 1
+  'echo $(ls(case)); ' 1
   $'x=(\n(a) ' 0
   $'x=(a\n(b|c) ' 0
   $'path=(\n  /usr/bin\n  (/opt|/usr/local)/bin(N)\n  ' 0
