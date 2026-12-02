@@ -118,6 +118,17 @@ impl Lexer<'_> {
                     self.chars.next();
                 }
                 ' ' | '\t' => break,
+                '{' if word.is_empty() && cx.command_position => {
+                    // zsh splits a brace group's `{` from a word glued to it.
+                    self.chars.next();
+                    return op("{");
+                }
+                '<' if self.numeric_range() > 0 => {
+                    // `<1-10>` is a glob that matches numbers, not a redirection.
+                    for _ in 0..self.numeric_range() {
+                        word.extend(self.chars.next());
+                    }
+                }
                 '(' if !word.is_empty() && !word.ends_with('=') && self.second() == Some(')') => break,
                 '<' | '>' if !word.is_empty() && self.second() == Some('(') => {
                     // `x=<(ls)` keeps a process substitution in the word.
@@ -209,6 +220,26 @@ impl Lexer<'_> {
         (!word.is_empty()).then_some(Token { text: word, open })
     }
 
+    /// The length of a numeric range glob such as `<->` or `<1-10>` at the next character, or 0.
+    fn numeric_range(&self) -> usize {
+        let mut rest = self.chars.clone();
+        if rest.next() != Some('<') {
+            return 0;
+        }
+        let mut len = 1;
+        let mut dash = false;
+        for c in rest {
+            len += 1;
+            match c {
+                '0'..='9' => {}
+                '-' if !dash => dash = true,
+                '>' if dash => return len,
+                _ => return 0,
+            }
+        }
+        0
+    }
+
     /// The character after the next one.
     fn second(&self) -> Option<char> {
         let mut rest = self.chars.clone();
@@ -219,7 +250,9 @@ impl Lexer<'_> {
     /// Push `c`, already taken, to `word`, with the rest of the quote, escape or substitution it
     /// starts. False when a substitution is still open at the end of the text.
     fn push(&mut self, word: &mut String, c: char) -> bool {
-        let ansi_c = c == '\'' && word.ends_with('$') && !word.ends_with("\\$");
+        // `$'...'` reads escapes, unless the `$` itself is escaped by an odd run of backslashes.
+        let ansi_c = c == '\''
+            && word.strip_suffix('$').is_some_and(|w| (w.len() - w.trim_end_matches('\\').len()) % 2 == 0);
         word.push(c);
         match c {
             '\\' => word.extend(self.chars.next()),
@@ -291,16 +324,31 @@ impl Lexer<'_> {
         let mut depth = 0;
         let mut case = 0;
         let mut bare = String::new();
+        // The last non-blank character before the current bare word. `case` and `esac` count
+        // only as the first word of a command, so `$(ls case.txt)` stays an argument.
+        let mut lead = '(';
+        let mut starts_command = true;
         while let Some(c) = self.chars.next() {
             if c.is_alphanumeric() || c == '_' {
+                if bare.is_empty() {
+                    starts_command = matches!(lead, '(' | ';' | '&' | '|' | '\n');
+                }
                 bare.push(c);
             } else {
-                match bare.as_str() {
-                    "case" => case += 1,
-                    "esac" if case > 0 => case -= 1,
-                    _ => {}
+                if starts_command && (c.is_whitespace() || matches!(c, ';' | '&' | '|' | ')')) {
+                    match bare.as_str() {
+                        "case" => case += 1,
+                        "esac" if case > 0 => case -= 1,
+                        _ => {}
+                    }
                 }
                 bare.clear();
+                starts_command = false;
+            }
+            if c.is_alphanumeric() || c == '_' {
+                lead = 'a';
+            } else if !matches!(c, ' ' | '\t') {
+                lead = c;
             }
             if c == close && depth == 0 && (close != ')' || case == 0) {
                 word.push(c);
@@ -421,6 +469,13 @@ enum Region {
 /// any other word ends it. Nothing inside `[[ ]]`, `(( ))`, an array assignment or an unclosed
 /// substitution is a command.
 pub fn at_command_position(before: &str) -> bool {
+    walk(before) == Some(true)
+}
+
+/// The walk behind [`at_command_position`]. None when `before` ends inside a word that a
+/// substitution, process substitution, glob group or array leaves open, so the next word is
+/// part of it.
+fn walk(before: &str) -> Option<bool> {
     let mut lexer = Lexer::new(before);
     let mut position = Position::Command;
     let mut region = None;
@@ -432,7 +487,7 @@ pub fn at_command_position(before: &str) -> bool {
         arithmetic: region == Some(Region::Arithmetic),
     }) {
         if open {
-            return false;
+            return None;
         }
         let token = text.as_str();
         after_for = region.is_none() && token == "for";
@@ -462,7 +517,7 @@ pub fn at_command_position(before: &str) -> bool {
             (position, region) = step(position, token);
         }
     }
-    region.is_none() && !redirect && matches!(position, Position::Command | Position::Options(_))
+    Some(region.is_none() && !redirect && matches!(position, Position::Command | Position::Options(_)))
 }
 
 /// The position after `word`, and the region it opens.
@@ -507,9 +562,14 @@ fn is_assignment(word: &str) -> bool {
         && chars.all(|c| c.is_alphanumeric() || c == '_')
 }
 
-/// Whether the word after `before` is not a shell word of its own: `before` leaves a quote or
-/// a substitution open, or ends in an escaped blank that glues the word to the previous one.
+/// Whether the word after `before` is not a shell word of its own: `before` leaves a quote,
+/// a substitution, a glob group or an array open, or ends in an escaped blank that glues the
+/// word to the previous one.
 fn word_is_quoted(before: &str) -> bool {
+    walk(before).is_none() || leaves_quote_open(before)
+}
+
+fn leaves_quote_open(before: &str) -> bool {
     let mut lexer = Lexer::new(before);
     let mut word = String::new();
     while let Some(c) = lexer.chars.next() {
@@ -761,6 +821,16 @@ mod tests {
             "FOO=\"$(echo \"a b\")\" ",
             "x=(\"$(echo \"a)b\")\" c) ",
             "x=$(case a in a) echo b;; esac) ",
+            "cat $(ls case.txt); ",
+            "{x=1 ",
+            "if true; then {command ",
+            "x=*.<-> ",
+            "echo \\\\$'a\\'b'; ",
+            "cd $(dirname tests/case/x) && ",
+            "echo \"$(echo case)\"; ",
+            "diff <(sort case.txt) b && ",
+            "vim =(cat case.md); ",
+            "x=$(echo a; case a in (a) echo b;; esac) ",
             "x=$(echo ${y//)/}) ",
             "x=$[ 1 + 2 ] ",
             "echo \\$'a\\' >/dev/null; ",
@@ -769,6 +839,8 @@ mod tests {
             assert!(at_command_position(before), "{before:?}");
         }
         for before in [
+            "<1-10>.txt ",
+            "x=(a\n(b|c) ",
             "for (( ",
             "for (( k = 0; k < 3; ",
             "(( ",
@@ -835,7 +907,17 @@ mod tests {
 
     #[test]
     fn no_expansion_inside_quotes_or_escapes() {
-        for input in ["echo \"foo G", "echo 'foo G", "echo `foo G", "echo $'it\\'s G", "echo foo\\ G"] {
+        for input in [
+            "echo \"foo G",
+            "diff <(sort a G",
+            "vim =(ls G",
+            "ls *.(c|h G",
+            "local a=(x G",
+            "echo 'foo G",
+            "echo `foo G",
+            "echo $'it\\'s G",
+            "echo foo\\ G",
+        ] {
             assert_eq!(reason(input), Reason::Quoted, "{input:?}");
         }
         for input in ["echo \"a\" G", "echo 'it'\\''s' G", "echo \\\\ G", "echo \"a\\\"b\" G"] {

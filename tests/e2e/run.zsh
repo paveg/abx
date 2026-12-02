@@ -180,6 +180,7 @@ t_ready
 t_line 'command abbreviation expands on space' 'gs ' 'git status ' 11
 t_line 'command abbreviation stays put in argument position' 'echo gs ' 'echo gs ' 8
 t_line 'global abbreviation expands in argument position' 'ls G ' 'ls | grep ' 10
+t_line 'global abbreviation stays inside an open process substitution' 'diff <(sort a G ' 'diff <(sort a G ' 16
 t_line 'expands after sudo' 'sudo gs ' 'sudo git status ' 16
 t_line 'expands after a pipe' 'ls | gs ' 'ls | git status ' 16
 t_line 'expands after &&' 'make && gs ' 'make && git status ' 19
@@ -205,6 +206,22 @@ t_line 'expands right after a pipe' 'a|gs ' 'a|git status ' 13
 # abx expand walks its own split of the line, so both must agree. Each entry is the text typed
 # before gs, then 1 when gs expands there.
 cmdpos_cases=(
+  $'x=(\n(a) ' 0
+  $'x=(a\n(b|c) ' 0
+  $'path=(\n  /usr/bin\n  (/opt|/usr/local)/bin(N)\n  ' 0
+  $'x=(a\ny=(b) ' 0
+  $'x=(a\n(b))\n' 1
+  '{x=1 ' 1
+  '{sudo ' 1
+  'if true; then {command ' 1
+  'x=*.<-> ' 1
+  '<1-10>.txt ' 0
+  "echo \\\\\$'a\\'b'; " 1
+  'cat $(ls case.txt); ' 1
+  'cd $(dirname tests/case/x) && ' 1
+  'echo "$(echo case)"; ' 1
+  'diff <(sort case.txt) b && ' 1
+  'vim =(cat case.md); ' 1
   'for (( ' 0
   'for (( i = 0; ' 0
   'for (( i = 0; i < 3; i++ )); do ' 1
@@ -290,10 +307,12 @@ for before want in $cmdpos_cases; do
   [[ $got == "${before}git status" ]] && (( want )) && agrees=1
   [[ $got == 'not expanded:'* ]] && (( ! want )) && agrees=1
   t_result "abx expand agrees on ${(qqqq)before}" $agrees "got: ${(qqqq)got}"
+  # Ctrl+V before a newline inserts it instead of accepting the line.
+  typed=${before//$'\n'/$'\x16\n'}
   if (( want )); then
-    t_line "expands after ${(qqqq)before}" "${before}gs " "${before}git status "
+    t_line "expands after ${(qqqq)before}" "${typed}gs " "${before}git status "
   else
-    t_line "stays put after ${(qqqq)before}" "${before}gs " "${before}gs "
+    t_line "stays put after ${(qqqq)before}" "${typed}gs " "${before}gs "
   fi
 done
 t_line 'cursor marker places the cursor and drops the space' 'gcm ' 'git commit -m ""' 15

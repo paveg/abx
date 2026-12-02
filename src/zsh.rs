@@ -134,18 +134,47 @@ const WIDGETS: &str = r##"
   # and o a word that may open a region.
   _abx_cmdpos() {
     local t u s=c p q l c=@CONTROL_PATTERN@ e=@STOP_PATTERN@ o='(\[\[|\(\(|*=\()'
-    integer x=0 r=0 n=$1 i j k
+    integer x=0 r=0 n=$1 i j k m f g h a b
     i=1
     if (( n > 2 )); then
+      # Start after the last control operator that no region spans. Of each kind of region,
+      # the last opener before j closes last, so three searches tell whether j is inside one;
+      # if it is, step back before that opener.
       k=${lex[(Ib:n:)$~c]}
-      (( k && ${lex[(i)$~o]} > k )) && i=k+1
+      j=k
+      while (( j )); do
+        h=0
+        g=${lex[(Ib:j:)\[\[]}
+        (( g )) && f=g h=${lex[(ib:g:)\]\]]}
+        g=${lex[(Ib:j:)\(\(]}
+        (( g )) && { m=${lex[(ib:g:)\)\)]}; (( m > h )) && f=g h=m }
+        g=${lex[(Ib:j:)*=\(]}
+        if (( g )); then
+          # When a ( or name=( word nests inside the array, or the array may sit inside another,
+          # treat it as open, to be safe.
+          m=${lex[(ib:g+1:)\)]} a=${#${(M)lex[1,g-1]:#(\(|*=\()}} b=${#${(M)lex[1,g-1]:#\)}}
+          (( ${lex[(ib:g+1:)(\(|*=\()]} < m || a > b )) && m=$#lex+1
+          (( m > h )) && f=g h=m
+        fi
+        (( h < j )) && { i=j+1; break }
+        j=${lex[(Ib:f:)$~c]}
+      done
+      m=0
     fi
     for (( ; i <= n; i++ )); do
       if (( x )); then
         case $x in
           (1) j=${lex[(ib:i:)\]\]]} ;;
           (2) j=${lex[(ib:i:)\)\)]} ;;
-          (*) j=${lex[(ib:i:)\)]} ;;
+          (*)
+            # After a newline in an array, ${(z)} splits a glob group such as (a|b) into
+            # words, so a ( or name=( word nests.
+            a=i b=1
+            while (( b )); do
+              j=${lex[(ib:a:)\)]} g=${lex[(ib:a:)(\(|*=\()]}
+              if (( g < j )); then b+=1 a=g+1; else b=b-1 a=j+1; fi
+              (( j <= n )) || break
+            done ;;
         esac
         (( j <= n )) || return 1
         (( x == 3 )) || s=n
@@ -161,7 +190,9 @@ const WIDGETS: &str = r##"
       esac
       if (( r )); then r=0; continue; fi
       if [[ $s == n ]]; then
-        if (( k > i && ${lex[(ib:i:)$~o]} > k )); then
+        # m caches the next region opener, so a long line is searched once, not per command.
+        (( m >= i )) || m=${lex[(ib:i:)$~o]}
+        if (( k > i && m > k )); then
           i=k-1
         else
           j=${lex[(ib:i:)$~e]}
