@@ -83,6 +83,8 @@ _t_report() {
 }
 zle -N _t_report
 bindkey '^Xr' _t_report
+# abx binds no key to abx-literal-space; a user binds one after the loader.
+bindkey '^Xl' abx-literal-space
 _t_line_init() { : >| $T/init$(( ++_t_inits )); }
 zle -N zle-line-init _t_line_init
 preexec() {
@@ -198,9 +200,66 @@ t_line 'ampersand triggers expansion' 'gs&' 'git status&' 11
 t_line 'expands right after a semicolon' 'ls;gs ' 'ls;git status ' 14
 t_line 'expands right after &&' 'a&&gs ' 'a&&git status ' 14
 t_line 'expands right after a pipe' 'a|gs ' 'a|git status ' 13
+
+# Command position, typed and as `abx expand` reports it: the widget walks zsh's lexer words and
+# abx expand walks its own split of the line, so both must agree. Each entry is the text typed
+# before gs, then 1 when gs expands there.
+cmdpos_cases=(
+  'for (( ' 0
+  'for (( i = 0; ' 0
+  'for (( i = 0; i < 3; i++ )); do ' 1
+  '(( ' 0
+  'echo $(( 1 + ' 0
+  'print data >| ' 0
+  'print data >& ' 0
+  'print data &> ' 0
+  'print data >>| ' 0
+  'cat <<< ' 0
+  '> out ' 1
+  '2>/dev/null ' 1
+  'ls 2>&1 | ' 1
+  'arr=(' 0
+  'arr=( a ' 0
+  'arr+=(' 0
+  'arr=(a b) ' 1
+  'x=1 arr=(a) ' 1
+  '[[ a -eq 1 || ' 0
+  '[[ x ]] ' 0
+  '[[ -n x ]] && ' 1
+  'echo [[ a || ' 1
+  'command -v ' 0
+  'command -V ' 0
+  'command -p ' 1
+  'sudo -e ' 0
+  'sudo -El ' 0
+  'sudo --list ' 0
+  'sudo -u root -E ' 1
+  'sudo -k ' 1
+  'builtin ' 0
+  '( ' 1
+  'echo ( ' 0
+  'echo "a; b" ' 0
+  'echo "a; b"; ' 1
+  'FOO="a b" ' 1
+)
+local before want got
+for before want in $cmdpos_cases; do
+  got=$($ABX_BIN expand "${before}gs")
+  integer agrees=0
+  [[ $got == "${before}git status" ]] && (( want )) && agrees=1
+  [[ $got == 'not expanded:'* ]] && (( ! want )) && agrees=1
+  t_result "abx expand agrees on ${(qqqq)before}" $agrees "got: ${(qqqq)got}"
+  if (( want )); then
+    t_line "expands after ${(qqqq)before}" "${before}gs " "${before}git status "
+  else
+    t_line "stays put after ${(qqqq)before}" "${before}gs " "${before}gs "
+  fi
+done
 t_line 'cursor marker places the cursor and drops the space' 'gcm ' 'git commit -m ""' 15
 t_line 'typing continues at the cursor marker' 'gcm fix' 'git commit -m "fix"' 18
-t_line 'ctrl+space inserts a space without expanding' 'gs'$'\0' 'gs ' 3
+t_line 'abx-literal-space inserts a space without expanding' 'gs'$'\x18''l' 'gs ' 3
+# Ctrl+Space keeps set-mark-command: mark after hello, go to the start, swap point and mark.
+t_line 'ctrl+space still sets the mark' 'echo hello'$'\0\x01\x18\x18''X' 'echo helloX' 11
 t_line 'no expansion inside an open quote' 'echo "a G ' 'echo "a G ' 10
 t_line 'keys may contain dots' '.. ' 'cd .. ' 6
 t_line 'keys may contain glob characters' 'g* ' 'echo glob ' 10

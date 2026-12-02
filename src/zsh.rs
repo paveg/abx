@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::abbr::{AbbrSet, Scope};
 use crate::config::{Options, Style};
-use crate::line::{KEYWORDS, PRECOMMANDS, SEPARATORS};
+use crate::line::{CONTROL_OPERATORS, KEYWORDS, PRECOMMANDS, SEPARATORS};
 
 /// Quote `s` as one zsh word whose value is exactly `s`. Everything sits inside single quotes,
 /// and each `'` is written as `'\''`. A quoted run never holds `''`, so the word reads the same
@@ -121,36 +121,72 @@ pub fn quote_path(p: &Path) -> String {
 }
 
 const WIDGETS: &str = r##"
-  # Status 0 when $1, the text before the word, puts the word in command position. Reads the
-  # words after the last separator. Assignments, keywords, and precommands with their options
-  # keep command position. Any other word ends it. s says what comes next: c a command,
-  # o an option of the precommand or a command, a the argument of the last option.
+  # Status 0 when the words in $@, zsh's lexer's words before the word, put the word in command
+  # position. A control operator starts a command. Assignments, keywords, and precommands with
+  # their options keep command position, a redirection skips its file, and any other word ends
+  # it. s says what comes next: c a command, o an option of the precommand or a command, a the
+  # argument of the last option, n an argument. x is the open region: 1 [[ ]], 2 (( )),
+  # 3 an array assignment. r: the next word is a redirection's file.
+  # Only the words after the last control operator matter, unless a word opens a region, so a
+  # long line costs two array searches.
   _abx_cmdpos() {
-    local t s=c p IFS=$' \t'
-    for t in ${=${1##*@SEPARATOR@}}; do
+    local t u s=c p q l c=@CONTROL_PATTERN@
+    integer x=0 r=0
+    (( ${argv[(I)(\[\[|\(\(|*=\()]} )) || shift ${argv[(I)$~c]}
+    for t; do
+      if (( x )); then
+        case $x$t in
+          (1']]'|2'))') x=0 s=n ;;
+          (3')') x=0 ;;
+        esac
+        continue
+      fi
+      case $t in
+        (@CONTROL@) s=c r=0; continue ;;
+        ('((') x=2; continue ;;
+      esac
+      if (( r )); then r=0; continue; fi
+      [[ $s == n ]] && continue
+      case $t in
+        (*[\<\>]*)
+          # Digits, then only operator characters.
+          u=${t#${t%%[^0-9]*}}
+          [[ $u == *[^\<\>\&\|\!-]* ]] || { r=1; continue } ;;
+      esac
       case $s in
         (a) s=o; continue ;;
         (o)
           case $t in
             (--) s=c; continue ;;
-            (--*) continue ;;
+            (--*) [[ -n $l && $t == ${~l} ]] && s=n; continue ;;
             (-*)
               # The first letter that takes an argument takes the rest of the word, or the next
-              # word when it is the last letter.
-              t=${t#-}
-              [[ -n $p && -n $t && -z ${t#*${~p}} ]] && s=a
+              # word when it is the last letter. A stop letter before it ends command position.
+              t=${t#-} u=$t
+              [[ -n $p ]] && u=${t%%${~p}*}
+              if [[ -n $q && $u == *${~q}* ]]; then
+                s=n
+              elif [[ -n $p && -n $t && -z ${t#*${~p}} ]]; then
+                s=a
+              fi
               continue ;;
           esac ;;
       esac
       s=c
       case $t in
 @PRECOMMANDS@
-        (@KEYWORDS@) ;;
-        ([[:alpha:]_]*=*) [[ ${${t%%=*}%+} != *[^[:alnum:]_]* ]] || return 1 ;;
-        (*) return 1 ;;
+        (@KEYWORDS@|'(') ;;
+        ('[[') x=1 ;;
+        ([[:alpha:]_]*=*)
+          if [[ ${${t%%=*}%+} == *[^[:alnum:]_]* ]]; then
+            s=n
+          elif [[ $t == "${t%%=*}=(" ]]; then
+            x=3
+          fi ;;
+        (*) s=n ;;
       esac
     done
-    [[ $s != a ]]
+    [[ $s == [co] ]] && (( ! x && ! r ))
   }
 
   # Expand the word left of the cursor. Status 0: expanded. 1: left alone.
@@ -163,10 +199,15 @@ const WIDGETS: &str = r##"
     emulate -L zsh
     [[ $CONTEXT == start && $RBUFFER != @WORD_CHAR@* ]] || return 1
     local w=${LBUFFER##*@WORD_END@}
-    [[ -n $w ]] || return 1
+    [[ -n $w ]] && (( ${+_abx_cmd[$w]} || ${+_abx_glo[$w]} )) || return 1
     local pre=${LBUFFER[1,${#LBUFFER}-${#w}]} v r
     integer m=0
-    if (( ${+_abx_cmd[$w]} )) && _abx_cmdpos "$pre"; then
+    # zsh's own lexer: the last word differs from $w inside a quote or after an escaped blank.
+    # Assign to an array first: a one-word ${(z)...} nested in ${...[-1]} is a scalar, so it would index a character.
+    local -a lex
+    lex=(${(z)LBUFFER})
+    [[ ${lex[-1]} == "$w" ]] || return 1
+    if (( ${+_abx_cmd[$w]} )) && _abx_cmdpos "${(@)lex[1,-2]}"; then
       v=${_abx_cmd[$w]}
       if (( ${+_abx_cmd_r[$w]} )); then r=${_abx_cmd_r[$w]}; m=1; fi
     elif (( ${+_abx_glo[$w]} )); then
@@ -175,11 +216,6 @@ const WIDGETS: &str = r##"
     else
       return 1
     fi
-    # zsh's own lexer: the last word differs from $w inside a quote or after an escaped blank.
-    # Assign to an array first: a one-word ${(z)...} nested in ${...[-1]} is a scalar, so it would index a character.
-    local -a lex
-    lex=(${(z)LBUFFER})
-    [[ ${lex[-1]} == "$w" ]] || return 1
 @PEEK@    LBUFFER=$pre$v
 @MARK_EXPANDED@    (( m )) || return 0
     RBUFFER=$r$RBUFFER
@@ -250,7 +286,6 @@ const WIDGETS: &str = r##"
       for k in ' ' ';' '|' '&'; do
         bindkey -M $km $k abx-expand
       done
-      bindkey -M $km '^ ' abx-literal-space
     done
     for k in ' ' ';' '|' '&'; do
       bindkey -M isearch $k self-insert
@@ -438,14 +473,26 @@ pub fn script(abbrs: &AbbrSet, options: &Options, sync: Option<&Sync>) -> String
 /// The widget functions, with the line rules from `line.rs` filled in, and the highlight hook
 /// when an option turns it on. Placeholders that start a line take whole lines or nothing.
 fn widgets(options: &Options) -> String {
-    let separators: String = SEPARATORS.iter().collect();
     let blank_separators: String = SEPARATORS.iter().filter(|c| !c.is_whitespace()).collect();
     let precommands: Vec<String> = PRECOMMANDS
         .iter()
         .map(|p| {
-            let letters = p.options_with_argument;
-            let pattern = if letters.is_empty() { quote("") } else { quote(&format!("[{letters}]")) };
-            format!("        ({}) s=o p={pattern} ;;", quote(p.name))
+            if !p.runs_command {
+                return format!("        ({}) s=n ;;", quote(p.name));
+            }
+            let class =
+                |letters: &str| if letters.is_empty() { quote("") } else { quote(&format!("[{letters}]")) };
+            let long = if p.stop_long_options.is_empty() {
+                quote("")
+            } else {
+                quote(&format!("({})", p.stop_long_options.join("|")))
+            };
+            format!(
+                "        ({}) s=o p={} q={} l={long} ;;",
+                quote(p.name),
+                class(p.options_with_argument),
+                class(p.stop_options)
+            )
         })
         .collect();
     let keywords: Vec<String> = KEYWORDS.iter().map(|k| quote(k)).collect();
@@ -459,7 +506,8 @@ fn widgets(options: &Options) -> String {
         // A character right of the cursor that continues the word: not a blank, a separator or
         // the `)` that closes a group.
         .replace("@WORD_CHAR@", &format!("[^[:space:]{}]", quote(&format!("{blank_separators})"))))
-        .replace("@SEPARATOR@", &format!("[{}]", quote(&separators)))
+        .replace("@CONTROL_PATTERN@", &control_pattern())
+        .replace("@CONTROL@", &CONTROL_OPERATORS.iter().map(|o| quote(o)).collect::<Vec<_>>().join("|"))
         .replace("@PRECOMMANDS@", &precommands.join("\n"))
         .replace("@KEYWORDS@", &keywords.join("|"))
         .replace("@PEEK@", if pending.is_some() { PEEK } else { "" })
@@ -470,6 +518,12 @@ fn widgets(options: &Options) -> String {
         out.push_str(UNHOOK);
     }
     out
+}
+
+/// [`CONTROL_OPERATORS`] as one quoted zsh pattern, for `${argv[(I)$~c]}`.
+fn control_pattern() -> String {
+    let ops: Vec<String> = CONTROL_OPERATORS.iter().map(|o| o.replace('|', "\\|")).collect();
+    quote(&format!("({})", ops.join("|")))
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -735,9 +789,17 @@ mod tests {
     fn tables_from_line_rs_are_emitted() {
         let s = script(&AbbrSet::default(), &Options::default(), None);
         assert!(s.contains("local w=${LBUFFER##*[[:space:]';|&(']}\n"));
-        assert!(s.contains("for t in ${=${1##*[';|&(\n']}}; do\n"));
-        assert!(s.contains("        ('sudo') s=o p='[CDRTUacgprtu]' ;;\n"));
-        assert!(s.contains("        ('noglob') s=o p='' ;;\n"));
-        assert!(s.contains("        ('if'|'then'|'else'|'elif'|'do'|'while'|'until'|'!'|'{'|'time') ;;\n"));
+        assert!(s.contains(
+            "        (';'|';;'|';&'|';|'|'&'|'&|'|'&!'|'|'|'|&'|'&&'|'||') s=c r=0; continue ;;\n"
+        ));
+        assert!(s.contains(
+            "        ('sudo') s=o p='[CDRTUacgprtu]' q='[eKlv]' l='(--edit|--list|--validate|--remove-timestamp)' ;;\n"
+        ));
+        assert!(s.contains("        ('command') s=o p='' q='[vV]' l='' ;;\n"));
+        assert!(s.contains("        ('builtin') s=n ;;\n"));
+        assert!(s.contains("        ('noglob') s=o p='' q='' l='' ;;\n"));
+        assert!(
+            s.contains("        ('if'|'then'|'else'|'elif'|'do'|'while'|'until'|'!'|'{'|'time'|'(') ;;\n")
+        );
     }
 }

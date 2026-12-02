@@ -216,13 +216,15 @@ second lone `%` is an error, so write `date +%%F`, not `date +%F`. `abx ls` colo
 ### Command and global scope
 
 A command abbreviation expands only in command position: at the start of the line, or after `;`,
-`|`, `&`, `&&`, `||`, `(` or a newline. Assignments such as `FOO=1`, keywords such as `if` and
-`time`, and precommands such as `sudo -u root` and `env -i` keep command position. A global
-abbreviation expands in any position. When a key is in both scopes, the command abbreviation
+`|`, `&`, `&&`, `||`, a subshell's `(` or a newline. Assignments such as `FOO=1` or `arr=(a b)`,
+redirections such as `>out`, keywords such as `if` and `time`, and precommands such as
+`sudo -u root` and `env -i` keep command position. A redirection's file, a word inside `[[ ]]`,
+`(( ))` or `arr=( )`, and a word after `builtin`, `command -v` or `-V`, or `sudo -e`, `-l`,
+`-v` or `-K` are not commands. A global abbreviation expands in any position. When a key is in both scopes, the command abbreviation
 wins in command position and the global one wins elsewhere.
 
-Either scope expands only when the word ends at the cursor, with nothing or whitespace to its right,
-and only at the primary prompt. Moving the cursor back with Ctrl+A to type in front of a word leaves
+Either scope expands only when the word ends at the cursor, with nothing, whitespace, `;`, `|`,
+`&` or `)` to its right, and only at the primary prompt. Moving the cursor back with Ctrl+A to type in front of a word leaves
 it alone, and so does a continuation line, such as the body of a heredoc, a line inside an open
 quote or the line after a trailing `\` or `|`, and `vared`. There a trigger key runs what it ran
 before abx loaded.
@@ -332,7 +334,10 @@ that expand them.
 | Space | Expand the word before the cursor, then insert a space. |
 | `;` `\|` `&` | Expand the word before the cursor, then insert the character. |
 | Enter | Expand the word before the cursor, then run the line. |
-| Ctrl+Space | Insert a space without expanding. |
+
+abx binds no key to insert a space without expanding, so Ctrl+Space keeps its own binding, such
+as `set-mark-command` in the `emacs` keymap. To get one, bind the `abx-literal-space` widget after
+the loader, for example `bindkey '^ ' abx-literal-space`.
 
 When nothing expands, a trigger key runs what it ran before abx loaded, such as `magic-space`.
 So load abx after `bindkey -e` or `bindkey -v`, after your own bindings of these keys, and after
@@ -347,7 +352,8 @@ Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
 
 - A long option with a separate argument ends command position: `sudo --user root gs` does not
   expand. Write `sudo --user=root gs` or `sudo -u root gs`.
-- Command position splits words on blanks, so `FOO="a b" gs` does not expand.
+- The shell that loads abx exports `_abx_gen`, `_abx_pid` and `_abx_exe`, so every command it
+  starts sees them in its environment. `abx doctor` reads them to check the shell it runs in.
 - abx binds its keys in the `emacs` and `viins` keymaps. A key binding made after abx loads
   replaces abx for that key.
 - `highlight_expanded` does not mark an expansion made by Enter.

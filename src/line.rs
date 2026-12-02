@@ -1,33 +1,55 @@
 //! What the zsh widget does to the text left of the cursor, written once in Rust.
 //!
-//! `abx expand` runs these rules directly. The zsh script gets [`SEPARATORS`], [`PRECOMMANDS`]
-//! and [`KEYWORDS`] emitted from here, so both sides share one table.
+//! `abx expand` runs these rules directly. The zsh script gets [`SEPARATORS`],
+//! [`CONTROL_OPERATORS`], [`PRECOMMANDS`] and [`KEYWORDS`] emitted from here, so both sides
+//! share one table. The zsh side walks the words of zsh's own lexer, `${(z)...}`; [`tokens`]
+//! splits the line the same way for the cases the walk tells apart.
 
 use serde::Serialize;
 
 use crate::abbr::{AbbrSet, Expansion, Key, Scope};
 
-/// These characters end the word before them, and a word typed after one of them (and optional
-/// blanks) is in command position. `&&` and `||` end in `&` and `|`, so they need no entry of
-/// their own.
+/// These characters end the word before them, so `ls;gs` ends in the word `gs`. Whether the
+/// word is then in command position is up to [`at_command_position`]: the `|` in `>|` or the
+/// `(` in `x=(` ends a word but starts no command.
 pub const SEPARATORS: &[char] = &[';', '|', '&', '(', '\n'];
+
+/// The operators after which the next word is in command position, as zsh's lexer writes them.
+/// A newline lexes as `;`.
+pub const CONTROL_OPERATORS: &[&str] = &[";", ";;", ";&", ";|", "&", "&|", "&!", "|", "|&", "&&", "||"];
 
 /// A command that runs the command after it, such as `sudo`.
 pub struct Precommand {
     pub name: &'static str,
     /// Short options that take the next word as their argument, as `-u` does in `sudo -u root`.
     pub options_with_argument: &'static str,
+    /// Short options after which the precommand runs no command, as `-v` in `command -v`.
+    pub stop_options: &'static str,
+    /// Long options after which the precommand runs no command, as `--list` in `sudo --list`.
+    pub stop_long_options: &'static [&'static str],
+    /// Whether the word after it is a command at all. `builtin` takes a builtin's name, which no
+    /// abbreviation should replace.
+    pub runs_command: bool,
+}
+
+const fn precommand(name: &'static str, options_with_argument: &'static str) -> Precommand {
+    Precommand { name, options_with_argument, stop_options: "", stop_long_options: &[], runs_command: true }
 }
 
 /// Precommands. Their options and option arguments keep the next word in command position.
 pub const PRECOMMANDS: &[Precommand] = &[
-    Precommand { name: "sudo", options_with_argument: "CDRTUacgprtu" },
-    Precommand { name: "env", options_with_argument: "CPSu" },
-    Precommand { name: "exec", options_with_argument: "a" },
-    Precommand { name: "command", options_with_argument: "" },
-    Precommand { name: "builtin", options_with_argument: "" },
-    Precommand { name: "nocorrect", options_with_argument: "" },
-    Precommand { name: "noglob", options_with_argument: "" },
+    Precommand {
+        stop_options: "eKlv",
+        stop_long_options: &["--edit", "--list", "--validate", "--remove-timestamp"],
+        // -e edits files, the rest list, validate or forget credentials without a command.
+        ..precommand("sudo", "CDRTUacgprtu")
+    },
+    precommand("env", "CPSu"),
+    precommand("exec", "a"),
+    Precommand { stop_options: "vV", ..precommand("command", "") },
+    Precommand { runs_command: false, ..precommand("builtin", "") },
+    precommand("nocorrect", ""),
+    precommand("noglob", ""),
 ];
 
 /// Reserved words that leave the next word in command position.
@@ -44,7 +66,120 @@ pub fn split_word(lbuffer: &str) -> (&str, &str) {
     lbuffer.split_at(start)
 }
 
-/// What the next word of a simple command is, given the words before it.
+/// Split `text` into words as zsh's lexer does for the walk in [`at_command_position`]: quotes
+/// and escapes stay inside a word, a newline is `;`, control and redirection operators are words
+/// of their own, `((` and `))` are one word each, and `name=(` opens an array. `$(`, `<(`, `>(`
+/// and `=(` open a command, and `$((` arithmetic. zsh's lexer keeps the inside of `(( ))` as
+/// words of its own, so a `;` in `for (( ; ; ))` is not a control operator on either side.
+fn tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut chars = text.chars().peekable();
+    fn flush(word: &mut String, out: &mut Vec<String>) {
+        if !word.is_empty() {
+            out.push(std::mem::take(word));
+        }
+    }
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' => flush(&mut word, &mut out),
+            '\n' => {
+                flush(&mut word, &mut out);
+                out.push(";".into());
+            }
+            '\\' => {
+                word.push(c);
+                word.extend(chars.next());
+            }
+            '\'' | '"' | '`' => {
+                let ansi_c = c == '\'' && word.ends_with('$');
+                word.push(c);
+                while let Some(q) = chars.next() {
+                    word.push(q);
+                    if q == '\\' && (c != '\'' || ansi_c) {
+                        word.extend(chars.next());
+                    } else if q == c {
+                        break;
+                    }
+                }
+            }
+            '&' if chars.peek() == Some(&'>') => {
+                flush(&mut word, &mut out);
+                out.push(redirection(String::from(c), &mut chars));
+            }
+            ';' | '|' | '&' => {
+                flush(&mut word, &mut out);
+                let mut op = String::from(c);
+                if let Some(&n) = chars.peek() {
+                    let pair = format!("{c}{n}");
+                    if CONTROL_OPERATORS.contains(&pair.as_str()) {
+                        op = pair;
+                        chars.next();
+                    }
+                }
+                out.push(op);
+            }
+            '<' | '>' if chars.peek() == Some(&'(') && word.is_empty() => {
+                chars.next();
+                out.push(format!("{c}("));
+            }
+            '<' | '>' => {
+                // Digits that make up the whole word so far name the file descriptor: `2>`.
+                let fd = if word.bytes().all(|b| b.is_ascii_digit()) {
+                    std::mem::take(&mut word)
+                } else {
+                    String::new()
+                };
+                flush(&mut word, &mut out);
+                out.push(redirection(fd + &c.to_string(), &mut chars));
+            }
+            '(' if word.ends_with('$') => {
+                word.pop();
+                flush(&mut word, &mut out);
+                let arithmetic = chars.next_if_eq(&'(').is_some();
+                out.push(if arithmetic { "$((" } else { "$(" }.into());
+            }
+            '(' if word == "=" => {
+                word.clear();
+                out.push("=(".into());
+            }
+            '(' if word.is_empty() => {
+                let arithmetic = chars.next_if_eq(&'(').is_some();
+                out.push(if arithmetic { "((" } else { "(" }.into());
+            }
+            '(' if word.ends_with('=') && is_assignment(&word) => {
+                word.push(c);
+                flush(&mut word, &mut out);
+            }
+            ')' if !word.contains('(') => {
+                flush(&mut word, &mut out);
+                let close = chars.next_if_eq(&')').is_some();
+                out.push(if close { "))" } else { ")" }.into());
+            }
+            _ => word.push(c),
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+/// A redirection operator starting with `op`, taking the operator characters after it, as in
+/// `>|`, `>&`, `<<<` or `&>>`.
+fn redirection(mut op: String, chars: &mut std::iter::Peekable<std::str::Chars>) -> String {
+    while let Some(c) = chars.next_if(|c| "<>&|!-".contains(*c)) {
+        op.push(c);
+    }
+    op
+}
+
+/// A redirection operator, whose next word is a file, not a command: digits, then only the
+/// characters `<>&|!-`, with at least one `<` or `>`.
+fn is_redirection(token: &str) -> bool {
+    let op = token.trim_start_matches(|c: char| c.is_ascii_digit());
+    op.contains(['<', '>']) && op.chars().all(|c| "<>&|!-".contains(c))
+}
+
+/// What the next word is, given the words before it.
 #[derive(Clone, Copy)]
 enum Position {
     Command,
@@ -52,44 +187,91 @@ enum Position {
     Options(&'static Precommand),
     /// The argument of the precommand's last option.
     OptionArgument(&'static Precommand),
+    /// An argument, until the next control operator.
+    Argument,
 }
 
-/// Whether a word typed right after `before` is in command position. The walk reads the blank-
-/// separated words after the last separator. Assignments, keywords, and precommands with their
-/// options keep command position. Any other word ends it.
+/// A region whose words are not commands, open until its closing word.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Region {
+    /// `[[ ... ]]`
+    Test,
+    /// `(( ... ))` and `$(( ... ))`
+    Arithmetic,
+    /// `name=( ... )`, after which the command position goes on.
+    Array,
+}
+
+/// Whether a word typed right after `before` is in command position. The walk reads the words
+/// of `before`. A control operator starts a command. Assignments, keywords, and precommands
+/// with their options keep command position, a redirection skips its file, and any other word
+/// ends it. Nothing inside `[[ ]]`, `(( ))` or an array assignment is a command.
 pub fn at_command_position(before: &str) -> bool {
-    let command = before.rsplit(SEPARATORS).next().unwrap_or_default();
     let mut position = Position::Command;
-    for word in command.split([' ', '\t']).filter(|w| !w.is_empty()) {
-        let Some(next) = step(position, word) else { return false };
-        position = next;
+    let mut region = None;
+    let mut redirect = false;
+    for token in tokens(before) {
+        let token = token.as_str();
+        if let Some(r) = region {
+            match (r, token) {
+                (Region::Test, "]]") | (Region::Arithmetic, "))") => {
+                    region = None;
+                    position = Position::Argument;
+                }
+                (Region::Array, ")") => region = None,
+                _ => {}
+            }
+            continue;
+        }
+        if CONTROL_OPERATORS.contains(&token) || matches!(token, "$(" | "<(" | ">(" | "=(") {
+            position = Position::Command;
+            redirect = false;
+        } else if matches!(token, "((" | "$((") {
+            region = Some(Region::Arithmetic);
+        } else if std::mem::take(&mut redirect) {
+            // The redirection's file.
+        } else if matches!(position, Position::Argument) {
+            // Only a control operator or `((` matters until the command ends.
+        } else if is_redirection(token) {
+            redirect = true;
+        } else {
+            (position, region) = step(position, token);
+        }
     }
-    !matches!(position, Position::OptionArgument(_))
+    region.is_none() && !redirect && matches!(position, Position::Command | Position::Options(_))
 }
 
-/// The position after `word`, or `None` when `word` is a command or its argument.
-fn step(position: Position, word: &str) -> Option<Position> {
-    match position {
-        Position::OptionArgument(p) => return Some(Position::Options(p)),
-        Position::Options(_) if word == "--" => return Some(Position::Command),
-        Position::Options(_) if word.starts_with("--") => return Some(position),
-        Position::Options(p) => {
-            if let Some(letters) = word.strip_prefix('-') {
-                // The first letter that takes an argument takes the rest of the word, or the next
-                // word when it is the last letter.
-                let first = letters.find(|c| p.options_with_argument.contains(c));
-                let next_is_argument = first.is_some_and(|i| i + 1 == letters.len());
-                return Some(if next_is_argument { Position::OptionArgument(p) } else { position });
-            }
+/// The position after `word`, and the region it opens.
+fn step(position: Position, word: &str) -> (Position, Option<Region>) {
+    let next = match position {
+        Position::OptionArgument(p) => return (Position::Options(p), None),
+        Position::Options(_) if word == "--" => return (Position::Command, None),
+        Position::Options(p) if word.starts_with("--") => {
+            let stop = p.stop_long_options.contains(&word);
+            return (if stop { Position::Argument } else { position }, None);
         }
-        Position::Command => {}
-    }
-    if let Some(p) = PRECOMMANDS.iter().find(|p| p.name == word) {
-        Some(Position::Options(p))
-    } else if KEYWORDS.contains(&word) || is_assignment(word) {
-        Some(Position::Command)
-    } else {
-        None
+        Position::Options(p) if word.starts_with('-') => {
+            let letters = &word[1..];
+            // The first letter that takes an argument takes the rest of the word, or the next
+            // word when it is the last letter. Letters before it are flags.
+            let first = letters.find(|c| p.options_with_argument.contains(c));
+            if letters[..first.unwrap_or(letters.len())].contains(|c| p.stop_options.contains(c)) {
+                return (Position::Argument, None);
+            }
+            let next_is_argument = first.is_some_and(|i| i + 1 == letters.len());
+            return (if next_is_argument { Position::OptionArgument(p) } else { position }, None);
+        }
+        _ => Position::Command,
+    };
+    match word {
+        "(" => (next, None),
+        "[[" => (next, Some(Region::Test)),
+        _ if is_assignment(word) => (next, word.ends_with("=(").then_some(Region::Array)),
+        _ if KEYWORDS.contains(&word) => (next, None),
+        _ => match PRECOMMANDS.iter().find(|p| p.name == word) {
+            Some(p) if p.runs_command => (Position::Options(p), None),
+            _ => (Position::Argument, None),
+        },
     }
 }
 
@@ -320,6 +502,59 @@ mod tests {
     }
 
     #[test]
+    fn operators_regions_and_stop_options_decide_command_position() {
+        for before in [
+            "> out ",
+            "2>/dev/null ",
+            "ls 2>&1 | ",
+            "ls >|out; ",
+            "arr=(a b) ",
+            "x=1 arr+=(a) ",
+            "[[ -n x ]] && ",
+            "echo [[ a || ",
+            "(( x )); ",
+            "for (( i = 0; i < 3; i++ )); do ",
+            "echo \"a; b\"; ",
+            "sudo -u root -E ",
+            "sudo -ue ",
+            "sudo -k ",
+            "command -p ",
+            "a &| ",
+            "a ;; ",
+        ] {
+            assert!(at_command_position(before), "{before:?}");
+        }
+        for before in [
+            "for (( ",
+            "for (( k = 0; k < 3; ",
+            "(( ",
+            "echo $(( 1 + ",
+            "print data >| ",
+            "print data >& ",
+            "print data &> ",
+            "print data &>> ",
+            "print data 2>",
+            "cat <<< ",
+            "arr=(",
+            "arr=(g ",
+            "[[ a -eq 1 || ",
+            "[[ x ]] ",
+            "command -v ",
+            "command -V ",
+            "sudo -e ",
+            "sudo -El ",
+            "sudo --list ",
+            "sudo -u root --validate ",
+            "builtin ",
+            "echo ( ",
+            "echo \"a; b\" ",
+            "echo 'a|' ",
+        ] {
+            assert!(!at_command_position(before), "{before:?}");
+        }
+    }
+
+    #[test]
     fn global_abbreviation_expands_anywhere() {
         assert_eq!(expanded("ls G").as_deref(), Some("ls | grep"));
         assert_eq!(expanded("G").as_deref(), Some("| grep"));
@@ -349,7 +584,8 @@ mod tests {
         assert_eq!(reason("gs "), Reason::NoWord);
         assert_eq!(reason("nope"), Reason::NoMatch);
         assert_eq!(reason("ls;"), Reason::NoWord);
-        assert_eq!(reason("echo a\\;gs"), Reason::Quoted);
+        assert_eq!(reason("echo a\\;gs"), Reason::NotCommandPosition);
+        assert_eq!(reason("echo a\\;G"), Reason::Quoted);
     }
 
     #[test]
@@ -366,7 +602,12 @@ mod tests {
     }
 
     fn prefixes() -> Vec<&'static str> {
-        PRECOMMANDS.iter().map(|p| p.name).chain(KEYWORDS.iter().copied()).collect()
+        PRECOMMANDS
+            .iter()
+            .filter(|p| p.runs_command)
+            .map(|p| p.name)
+            .chain(KEYWORDS.iter().copied())
+            .collect()
     }
 
     proptest! {
@@ -390,7 +631,10 @@ mod tests {
         }
 
         #[test]
-        fn a_separator_starts_a_new_command(head in "[a-z -]{0,16}", sep in prop::sample::select(SEPARATORS)) {
+        fn a_control_operator_starts_a_new_command(
+            head in "[a-z -]{0,16}",
+            sep in prop::sample::select(&[";", "|", "&", "&&", "||", "|&", ";;", "\n"][..]),
+        ) {
             let line = format!("{head}{sep}");
             prop_assert!(at_command_position(&line));
         }

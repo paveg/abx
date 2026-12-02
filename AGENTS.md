@@ -11,10 +11,12 @@ abx does.
   hook may run `abx` only when the cache is stale. Loading only copies the main keymap; the first
   non-expanding trigger key reads the previous bindings once, through a temp file (`$(<file)` and
   `zf_rm`), never a subshell.
-- **One source of truth for line rules.** `SEPARATORS`, `PRECOMMANDS` and `KEYWORDS` in
-  `src/line.rs` are emitted into the zsh script. Change them there, never in the zsh template.
-  `at_command_position` in `src/line.rs` and `_abx_cmdpos` in `src/zsh.rs` walk the same states.
-  A change to one needs the same change to the other and a case in `tests/e2e/run.zsh`.
+- **One source of truth for line rules.** `SEPARATORS`, `CONTROL_OPERATORS`, `PRECOMMANDS` and
+  `KEYWORDS` in `src/line.rs` are emitted into the zsh script. Change them there, never in the zsh
+  template. `_abx_cmdpos` in `src/zsh.rs` walks the words of zsh's lexer, `${(z)LBUFFER}`, and
+  `at_command_position` in `src/line.rs` walks the same states over `tokens`, which splits the
+  line the way that lexer does. A change to one needs the same change to the other and an entry
+  in `cmdpos_cases` in `tests/e2e/run.zsh`, which checks that `abx expand` and the widget agree.
 - **Off costs nothing.** An `[options]` setting that is off generates no code. The highlight
   hook is installed only when a highlight option is on.
 - **Parse at the boundary.** Config text, CLI arguments and import input become `Key`,
