@@ -241,6 +241,32 @@ cmdpos_cases=(
   'echo "a; b" ' 0
   'echo "a; b"; ' 1
   'FOO="a b" ' 1
+  'FOO=$(pwd) ' 1
+  'FOO=${x:-a b} ' 1
+  'x=$((1+2)) ' 1
+  'x=<(ls) ' 1
+  'sudo -u $(whoami) ' 1
+  '> $(echo x) ' 1
+  'arr=($(ls)); ' 1
+  'files=(*(.)); ' 1
+  'arr=("${(@)x}"); ' 1
+  'x=(a(b)); ' 1
+  'arr=(a (b) ' 0
+  '((echo hi) && ' 1
+  'ls -d ((#i)readme)*; ' 1
+  '>&- ' 1
+  '2>&- ' 1
+  '<&- ' 1
+  '12> out ' 0
+  'f() ( ' 1
+  'f () ' 1
+  'f() { ' 1
+  'echo $( ' 0
+  'echo $(ls; ' 0
+  'diff <(' 0
+  'x=$(' 0
+  'echo ${x ' 0
+  '[[ ( a || ' 0
 )
 local before want got
 for before want in $cmdpos_cases; do
@@ -272,6 +298,7 @@ t_expect 'enter does not expand with text right of the cursor' 'gs:'
 t_ready
 t_line 'expands with a blank right of the cursor' ' x'$'\x01''gs ' 'git status  x' 11
 t_line 'expands with a separator right of the cursor' ';ls'$'\x01''gs ' 'git status ;ls' 11
+t_line 'no expansion with an opening parenthesis right of the cursor' '()'$'\x01''gs ' 'gs ()' 3
 t_line 'expands with a closing parenthesis right of the cursor' '()'$'\x02''gs ' '(git status )' 12
 t_type ';true'$'\x01''gs'$'\r'
 t_expect 'enter expands with a separator right of the cursor' 'git status;true'

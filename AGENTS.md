@@ -14,8 +14,9 @@ abx does.
 - **One source of truth for line rules.** `SEPARATORS`, `CONTROL_OPERATORS`, `PRECOMMANDS` and
   `KEYWORDS` in `src/line.rs` are emitted into the zsh script. Change them there, never in the zsh
   template. `_abx_cmdpos` in `src/zsh.rs` walks the words of zsh's lexer, `${(z)LBUFFER}`, and
-  `at_command_position` in `src/line.rs` walks the same states over `tokens`, which splits the
-  line the way that lexer does. A change to one needs the same change to the other and an entry
+  `at_command_position` in `src/line.rs` walks the same states over the words of `Lexer`,
+  which splits the line the way that lexer does, `(` and `((` included, which it reads
+  differently in command position. A change to one needs the same change to the other and an entry
   in `cmdpos_cases` in `tests/e2e/run.zsh`, which checks that `abx expand` and the widget agree.
 - **Off costs nothing.** An `[options]` setting that is off generates no code. The highlight
   hook is installed only when a highlight option is on.

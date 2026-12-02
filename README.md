@@ -216,12 +216,13 @@ second lone `%` is an error, so write `date +%%F`, not `date +%F`. `abx ls` colo
 ### Command and global scope
 
 A command abbreviation expands only in command position: at the start of the line, or after `;`,
-`|`, `&`, `&&`, `||`, a subshell's `(` or a newline. Assignments such as `FOO=1` or `arr=(a b)`,
-redirections such as `>out`, keywords such as `if` and `time`, and precommands such as
-`sudo -u root` and `env -i` keep command position. A redirection's file, a word inside `[[ ]]`,
-`(( ))` or `arr=( )`, and a word after `builtin`, `command -v` or `-V`, or `sudo -e`, `-l`,
-`-v` or `-K` are not commands. A global abbreviation expands in any position. When a key is in both scopes, the command abbreviation
-wins in command position and the global one wins elsewhere.
+`|`, `&`, `&&`, `||`, a subshell's `(`, a function's `()` or a newline. Assignments such as
+`FOO=1`, `FOO=$(pwd)` or `arr=(a b)`, redirections such as `>out`, keywords such as `if`, `time`
+and `coproc`, and precommands such as `sudo -u root` and `env -i` keep command position. A
+redirection's file, a word inside `[[ ]]`, `(( ))`, `arr=( )` or an unfinished `$(`, and a word
+after `builtin`, `command -v` or `-V`, or `sudo -e`, `-l`, `-v` or `-K` are not commands. A
+global abbreviation expands in any position. When a key is in both scopes, the command
+abbreviation wins in command position and the global one wins elsewhere.
 
 Either scope expands only when the word ends at the cursor, with nothing, whitespace, `;`, `|`,
 `&` or `)` to its right, and only at the primary prompt. Moving the cursor back with Ctrl+A to type in front of a word leaves
@@ -362,8 +363,10 @@ Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
 - A command of several lines brought back into one buffer, by Esc+Q (`push-line-or-edit`),
   history or Ctrl+V Ctrl+J, is one line at the primary prompt. There the first word after `\`
   and a newline counts as command position, and a word in a heredoc body can expand.
-- `abx expand` approximates zsh's lexer. It knows quotes and backslashes but not `$(` or `${`.
-  The zsh widget uses zsh's own lexer.
+- `abx expand` approximates zsh's lexer: quotes, escapes, `$(`, `${`, `<(`, glob groups and
+  operators. The zsh widget uses zsh's own lexer, so a line that is not valid shell syntax can
+  get different answers from the two.
+- Nothing expands inside an unfinished `$(`, `<(` or `${`, such as `echo $(gs`.
 - `abx expand` treats LINE as a whole line at the primary prompt with the cursor at its end. It
   does not see the cursor, the lines of an unfinished command or `vared`, which the widget checks.
 - The `precmd` hook compares times to the second. A config or `abx` rewritten in place, keeping

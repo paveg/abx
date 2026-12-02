@@ -14,9 +14,10 @@ use crate::abbr::{AbbrSet, Expansion, Key, Scope};
 /// `(` in `x=(` ends a word but starts no command.
 pub const SEPARATORS: &[char] = &[';', '|', '&', '(', '\n'];
 
-/// The operators after which the next word is in command position, as zsh's lexer writes them.
-/// A newline lexes as `;`.
-pub const CONTROL_OPERATORS: &[&str] = &[";", ";;", ";&", ";|", "&", "&|", "&!", "|", "|&", "&&", "||"];
+/// The words after which the next word is in command position, as zsh's lexer writes them: the
+/// control operators, and the `()` of a function definition, whose body follows. A newline
+/// lexes as `;`.
+pub const CONTROL_OPERATORS: &[&str] = &[";", ";;", ";&", ";|", "&", "&|", "&!", "|", "|&", "&&", "||", "()"];
 
 /// A command that runs the command after it, such as `sudo`.
 pub struct Precommand {
@@ -53,7 +54,8 @@ pub const PRECOMMANDS: &[Precommand] = &[
 ];
 
 /// Reserved words that leave the next word in command position.
-pub const KEYWORDS: &[&str] = &["if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"];
+pub const KEYWORDS: &[&str] =
+    &["if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "coproc"];
 
 /// Split `lbuffer` into the text before the last word and the last word. The word is everything
 /// after the last whitespace character or separator, so `ls;gs` ends in the word `gs`.
@@ -66,114 +68,251 @@ pub fn split_word(lbuffer: &str) -> (&str, &str) {
     lbuffer.split_at(start)
 }
 
-/// Split `text` into words as zsh's lexer does for the walk in [`at_command_position`]: quotes
-/// and escapes stay inside a word, a newline is `;`, control and redirection operators are words
-/// of their own, `((` and `))` are one word each, and `name=(` opens an array. `$(`, `<(`, `>(`
-/// and `=(` open a command, and `$((` arithmetic. zsh's lexer keeps the inside of `(( ))` as
-/// words of its own, so a `;` in `for (( ; ; ))` is not a control operator on either side.
-fn tokens(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut word = String::new();
-    let mut chars = text.chars().peekable();
-    fn flush(word: &mut String, out: &mut Vec<String>) {
-        if !word.is_empty() {
-            out.push(std::mem::take(word));
-        }
+/// A word of [`Lexer`]. `open` marks a word that a `$(`, `${`, `<(` or group starts and the text
+/// never closes, such as `$( gs`: zsh's lexer keeps the rest of the line inside it, so the word
+/// after it is not a word of its own.
+struct Token {
+    text: String,
+    open: bool,
+}
+
+/// Splits text into words as zsh's lexer, `${(z)...}`, does for the walk in
+/// [`at_command_position`]. Quotes, escapes, substitutions and glob groups stay inside a word, a
+/// newline is `;`, and control and redirection operators are words of their own. The walk says
+/// whether the next word is in command position, because the lexer reads `(` and `((` there as
+/// a subshell, arithmetic or `name=(` array, and elsewhere as part of a word.
+struct Lexer<'a> {
+    chars: std::iter::Peekable<std::str::Chars<'a>>,
+}
+
+impl Lexer<'_> {
+    fn new(text: &str) -> Lexer<'_> {
+        Lexer { chars: text.chars().peekable() }
     }
-    while let Some(c) = chars.next() {
+
+    fn next(&mut self, command_position: bool, after_for: bool) -> Option<Token> {
+        while self.chars.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+        let mut word = String::new();
+        let mut open = false;
+        let op = |text: &str| Some(Token { text: text.into(), open: false });
+        while let Some(&c) = self.chars.peek() {
+            match c {
+                ' ' | '\t' => break,
+                '<' | '>' | '('
+                    if !word.is_empty() && self.second() == Some(if c == '(' { ')' } else { '(' }) =>
+                {
+                    // `x=<(ls)` keeps a process substitution in the word; `f()` ends before `()`.
+                    if c == '(' {
+                        break;
+                    }
+                    self.chars.next();
+                    self.chars.next();
+                    word.push(c);
+                    word.push('(');
+                    open |= !self.group(&mut word, '(', ')');
+                }
+                '\n' | ';' | '|' | '&' | '<' | '>' | ')' if !word.is_empty() => {
+                    // `2>` names a file descriptor; any other word ends before an operator.
+                    if matches!(c, '<' | '>') && word.len() == 1 && word.as_bytes()[0].is_ascii_digit() {
+                        self.chars.next();
+                        return Some(Token { text: self.redirection(word + &c.to_string()), open: false });
+                    }
+                    break;
+                }
+                '\n' => {
+                    self.chars.next();
+                    return op(";");
+                }
+                '&' => {
+                    self.chars.next();
+                    if self.chars.peek() == Some(&'>') {
+                        return Some(Token { text: self.redirection("&".into()), open: false });
+                    }
+                    return op(&self.control(c));
+                }
+                ';' | '|' => {
+                    self.chars.next();
+                    return op(&self.control(c));
+                }
+                '<' | '>' => {
+                    self.chars.next();
+                    if self.chars.next_if_eq(&'(').is_some() {
+                        // Process substitution, part of a word.
+                        word.push(c);
+                        word.push('(');
+                        open |= !self.group(&mut word, '(', ')');
+                    } else {
+                        return Some(Token { text: self.redirection(c.to_string()), open: false });
+                    }
+                }
+                ')' => {
+                    self.chars.next();
+                    return op(if self.chars.next_if_eq(&')').is_some() { "))" } else { ")" });
+                }
+                '(' => {
+                    self.chars.next();
+                    if self.chars.next_if_eq(&')').is_some() {
+                        // `name()` defines a function; `()` is a word of its own.
+                        return op("()");
+                    }
+                    let start = word.is_empty();
+                    if start && after_for && self.chars.next_if_eq(&'(').is_some() {
+                        // `for ((`: the lexer splits the arithmetic into words.
+                        return op("((");
+                    }
+                    if start && command_position {
+                        if self.chars.peek() == Some(&'(') && self.arithmetic() {
+                            word.push('(');
+                            open |= !self.group(&mut word, '(', ')');
+                            continue;
+                        }
+                        return op("(");
+                    }
+                    if command_position && word.ends_with('=') && is_assignment(&word) {
+                        word.push('(');
+                        return Some(Token { text: word, open: false });
+                    }
+                    word.push('(');
+                    open |= !self.glob_group(&mut word);
+                }
+                '$' => {
+                    self.chars.next();
+                    word.push(c);
+                    match self.chars.peek() {
+                        Some(&'(') => {
+                            word.push('(');
+                            self.chars.next();
+                            open |= !self.group(&mut word, '(', ')');
+                        }
+                        Some(&'{') => {
+                            word.push('{');
+                            self.chars.next();
+                            open |= !self.group(&mut word, '{', '}');
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {
+                    self.chars.next();
+                    self.push(&mut word, c);
+                }
+            }
+        }
+        (!word.is_empty()).then_some(Token { text: word, open })
+    }
+
+    /// The character after the next one.
+    fn second(&self) -> Option<char> {
+        let mut rest = self.chars.clone();
+        rest.next();
+        rest.next()
+    }
+
+    /// Push `c` to `word`, with the rest of a quote or escape it starts.
+    fn push(&mut self, word: &mut String, c: char) {
+        let ansi_c = c == '\'' && word.ends_with('$');
+        word.push(c);
         match c {
-            ' ' | '\t' => flush(&mut word, &mut out),
-            '\n' => {
-                flush(&mut word, &mut out);
-                out.push(";".into());
-            }
-            '\\' => {
-                word.push(c);
-                word.extend(chars.next());
-            }
+            '\\' => word.extend(self.chars.next()),
             '\'' | '"' | '`' => {
-                let ansi_c = c == '\'' && word.ends_with('$');
-                word.push(c);
-                while let Some(q) = chars.next() {
+                while let Some(q) = self.chars.next() {
                     word.push(q);
                     if q == '\\' && (c != '\'' || ansi_c) {
-                        word.extend(chars.next());
+                        word.extend(self.chars.next());
                     } else if q == c {
                         break;
                     }
                 }
             }
-            '&' if chars.peek() == Some(&'>') => {
-                flush(&mut word, &mut out);
-                out.push(redirection(String::from(c), &mut chars));
-            }
-            ';' | '|' | '&' => {
-                flush(&mut word, &mut out);
-                let mut op = String::from(c);
-                if let Some(&n) = chars.peek() {
-                    let pair = format!("{c}{n}");
-                    if CONTROL_OPERATORS.contains(&pair.as_str()) {
-                        op = pair;
-                        chars.next();
-                    }
-                }
-                out.push(op);
-            }
-            '<' | '>' if chars.peek() == Some(&'(') && word.is_empty() => {
-                chars.next();
-                out.push(format!("{c}("));
-            }
-            '<' | '>' => {
-                // Digits that make up the whole word so far name the file descriptor: `2>`.
-                let fd = if word.bytes().all(|b| b.is_ascii_digit()) {
-                    std::mem::take(&mut word)
-                } else {
-                    String::new()
-                };
-                flush(&mut word, &mut out);
-                out.push(redirection(fd + &c.to_string(), &mut chars));
-            }
-            '(' if word.ends_with('$') => {
-                word.pop();
-                flush(&mut word, &mut out);
-                let arithmetic = chars.next_if_eq(&'(').is_some();
-                out.push(if arithmetic { "$((" } else { "$(" }.into());
-            }
-            '(' if word == "=" => {
-                word.clear();
-                out.push("=(".into());
-            }
-            '(' if word.is_empty() => {
-                let arithmetic = chars.next_if_eq(&'(').is_some();
-                out.push(if arithmetic { "((" } else { "(" }.into());
-            }
-            '(' if word.ends_with('=') && is_assignment(&word) => {
-                word.push(c);
-                flush(&mut word, &mut out);
-            }
-            ')' if !word.contains('(') => {
-                flush(&mut word, &mut out);
-                let close = chars.next_if_eq(&')').is_some();
-                out.push(if close { "))" } else { ")" }.into());
-            }
-            _ => word.push(c),
+            _ => {}
         }
     }
-    flush(&mut word, &mut out);
-    out
-}
 
-/// A redirection operator starting with `op`, taking the operator characters after it, as in
-/// `>|`, `>&`, `<<<` or `&>>`.
-fn redirection(mut op: String, chars: &mut std::iter::Peekable<std::str::Chars>) -> String {
-    while let Some(c) = chars.next_if(|c| "<>&|!-".contains(*c)) {
-        op.push(c);
+    /// Take the text up to the `close` that matches an `open` already pushed, with quotes and
+    /// nested groups. False when the text ends first.
+    fn group(&mut self, word: &mut String, open: char, close: char) -> bool {
+        let mut depth = 1;
+        while let Some(c) = self.chars.next() {
+            if c == open {
+                depth += 1;
+            } else if c == close {
+                depth -= 1;
+            }
+            self.push(word, c);
+            if depth == 0 {
+                return true;
+            }
+        }
+        false
     }
-    op
+
+    /// Take a glob group, such as `(a|b)`, after its `(`. zsh's lexer ends it early at `;`, `&`
+    /// or a newline, which then start the next word. False when the text ends first.
+    fn glob_group(&mut self, word: &mut String) -> bool {
+        let mut depth = 1;
+        while let Some(c) = self.chars.next_if(|c| !matches!(c, ';' | '&' | '\n')) {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            self.push(word, c);
+            if depth == 0 {
+                return true;
+            }
+        }
+        self.chars.peek().is_some()
+    }
+
+    /// After `(` in command position with `(` next: whether `((` is arithmetic. It is when its
+    /// group closes with `))` or not at all; `((a) && b)` is two subshells.
+    fn arithmetic(&self) -> bool {
+        let mut rest = self.chars.clone();
+        rest.next();
+        let mut depth = 2;
+        while let Some(c) = rest.next() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 1 {
+                        return rest.peek() == Some(&')');
+                    }
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// The control operator that starts with `c`, already taken.
+    fn control(&mut self, c: char) -> String {
+        let mut op = String::from(c);
+        if let Some(&n) = self.chars.peek() {
+            let pair = format!("{c}{n}");
+            if CONTROL_OPERATORS.contains(&pair.as_str()) {
+                self.chars.next();
+                op = if pair == "&!" { "&|".into() } else { pair };
+            }
+        }
+        op
+    }
+
+    /// A redirection operator starting with `op`, taking the operator characters after it, as in
+    /// `>|`, `>&`, `<<<` or `&>>`. A `-` belongs only to `<<-`: in `>&-` it is the word after.
+    fn redirection(&mut self, mut op: String) -> String {
+        while let Some(c) = self.chars.next_if(|c| "<>&|!".contains(*c)) {
+            op.push(c);
+        }
+        if op.ends_with("<<") && self.chars.next_if_eq(&'-').is_some() {
+            op.push('-');
+        }
+        op
+    }
 }
 
-/// A redirection operator, whose next word is a file, not a command: digits, then only the
-/// characters `<>&|!-`, with at least one `<` or `>`.
+/// A redirection operator, whose next word is a file, not a command: an optional digit, then
+/// only the characters `<>&|!-`, with at least one `<` or `>`.
 fn is_redirection(token: &str) -> bool {
     let op = token.trim_start_matches(|c: char| c.is_ascii_digit());
     op.contains(['<', '>']) && op.chars().all(|c| "<>&|!-".contains(c))
@@ -196,22 +335,32 @@ enum Position {
 enum Region {
     /// `[[ ... ]]`
     Test,
-    /// `(( ... ))` and `$(( ... ))`
+    /// `for (( ... ))`, or a glob group that zsh's lexer reads as `((`.
     Arithmetic,
     /// `name=( ... )`, after which the command position goes on.
     Array,
 }
 
 /// Whether a word typed right after `before` is in command position. The walk reads the words
-/// of `before`. A control operator starts a command. Assignments, keywords, and precommands
-/// with their options keep command position, a redirection skips its file, and any other word
-/// ends it. Nothing inside `[[ ]]`, `(( ))` or an array assignment is a command.
+/// of `before`. A control operator or a function's `()` starts a command. Assignments, keywords,
+/// and precommands with their options keep command position, a redirection skips its file, and
+/// any other word ends it. Nothing inside `[[ ]]`, `(( ))`, an array assignment or an unclosed
+/// substitution is a command.
 pub fn at_command_position(before: &str) -> bool {
+    let mut lexer = Lexer::new(before);
     let mut position = Position::Command;
     let mut region = None;
     let mut redirect = false;
-    for token in tokens(before) {
-        let token = token.as_str();
+    let mut after_for = false;
+    while let Some(Token { text, open }) = lexer.next(
+        region.is_none() && !redirect && matches!(position, Position::Command),
+        std::mem::take(&mut after_for),
+    ) {
+        if open {
+            return false;
+        }
+        let token = text.as_str();
+        after_for = region.is_none() && token == "for";
         if let Some(r) = region {
             match (r, token) {
                 (Region::Test, "]]") | (Region::Arithmetic, "))") => {
@@ -223,15 +372,15 @@ pub fn at_command_position(before: &str) -> bool {
             }
             continue;
         }
-        if CONTROL_OPERATORS.contains(&token) || matches!(token, "$(" | "<(" | ">(" | "=(") {
+        if CONTROL_OPERATORS.contains(&token) {
             position = Position::Command;
             redirect = false;
-        } else if matches!(token, "((" | "$((") {
+        } else if token == "((" {
             region = Some(Region::Arithmetic);
         } else if std::mem::take(&mut redirect) {
             // The redirection's file.
         } else if matches!(position, Position::Argument) {
-            // Only a control operator or `((` matters until the command ends.
+            // Only a control operator matters until the command ends.
         } else if is_redirection(token) {
             redirect = true;
         } else {
@@ -425,7 +574,6 @@ mod tests {
             ("make; gs", "make; git status"),
             ("make & gs", "make & git status"),
             ("( gs", "( git status"),
-            ("echo $( gs", "echo $( git status"),
             ("make\ngs", "make\ngit status"),
             ("ls |\tgs", "ls |\tgit status"),
             ("ls;gs", "ls;git status"),
@@ -521,6 +669,28 @@ mod tests {
             "command -p ",
             "a &| ",
             "a ;; ",
+            "FOO=$(pwd) ",
+            "FOO=${x:-a b} ",
+            "x=$((1+2)) ",
+            "x=<(ls) ",
+            "FOO=$(echo \")\") ",
+            "sudo -u $(whoami) ",
+            "> $(echo x) ",
+            "arr=($(ls)); ",
+            "files=(*(.)); ",
+            "arr=(\"${(@)x}\"); ",
+            "x=(a(b)); ",
+            "((echo hi) && ",
+            "ls -d ((#i)readme)*; ",
+            ">&- ",
+            "2>&- ",
+            "<&- ",
+            "cat <<-EOF; ",
+            "f() ( ",
+            "f () ",
+            "f() { ",
+            "coproc ( ",
+            "for ((i=0;i<3;i++)); do ",
         ] {
             assert!(at_command_position(before), "{before:?}");
         }
@@ -549,6 +719,21 @@ mod tests {
             "echo ( ",
             "echo \"a; b\" ",
             "echo 'a|' ",
+            "arr=(a (b) ",
+            "12> out ",
+            "echo $( ",
+            "echo $(ls; ",
+            "diff <(",
+            "tee >(",
+            "cat =(",
+            "x=$(",
+            "echo ${x ",
+            "(( x ",
+            "sudo ( ",
+            "[[ ( a || ",
+            "for (( i = 0; ",
+            "ls ((; ",
+            "env -i x=( ",
         ] {
             assert!(!at_command_position(before), "{before:?}");
         }
