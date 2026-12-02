@@ -361,10 +361,10 @@ Run `abx expand 'sudo gs'` to see what a line would become without opening zsh.
 - Nothing expands on a continuation line, the line zsh reads after Enter when a command is not
   finished, such as the next line of a `for` loop or of a line ended by `\` or `|`.
 - A command of several lines brought back into one buffer, by Esc+Q (`push-line-or-edit`),
-  history or Ctrl+V Ctrl+J, is one line at the primary prompt. There the first word after `\`
-  and a newline counts as command position, and a word in a heredoc body can expand.
-- `abx expand` approximates zsh's lexer: quotes, escapes, `$(`, `${`, `<(`, glob groups and
-  operators. The zsh widget uses zsh's own lexer, so a line that is not valid shell syntax can
+  history or Ctrl+V Ctrl+J, is one line at the primary prompt. There a word in a heredoc body
+  can expand.
+- `abx expand` approximates zsh's lexer: quotes, escapes, `$(`, `${`, `$[`, `<(`, `case` inside
+  `$(`, glob groups and operators. The zsh widget uses zsh's own lexer, so a line that is not valid shell syntax can
   get different answers from the two.
 - Nothing expands inside an unfinished `$(`, `<(` or `${`, such as `echo $(gs`.
 - `abx expand` treats LINE as a whole line at the primary prompt with the cursor at its end. It

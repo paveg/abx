@@ -267,6 +267,21 @@ cmdpos_cases=(
   'x=$(' 0
   'echo ${x ' 0
   '[[ ( a || ' 0
+  '(x=(a b)) && ' 1
+  '(cd /tmp && arr=(*.txt)) | ' 1
+  'FOO="$(echo "a b")" ' 1
+  'FOO="${x:-"y z"}" ' 1
+  'echo "$(echo "it'\''s")" && ' 1
+  'x=$(case a in a) echo b;; esac) ' 1
+  'x=$(echo ${y//)/}) ' 1
+  'x=$[ 1 + 2 ] ' 1
+  'echo \$'\''a\'\'' >/dev/null; ' 1
+  'diff =(ls; ' 0
+  'echo $[a; ' 0
+  'local arr=() ' 0
+  'typeset -a files=() ' 0
+  'arr=() ' 1
+  'coproc ( ' 1
 )
 local before want got
 for before want in $cmdpos_cases; do

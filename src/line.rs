@@ -83,33 +83,49 @@ struct Token {
 /// a subshell, arithmetic or `name=(` array, and elsewhere as part of a word.
 struct Lexer<'a> {
     chars: std::iter::Peekable<std::str::Chars<'a>>,
+    /// A quote ran to the end of the text.
+    unclosed_quote: bool,
+}
+
+/// What the walk knows about the next word, which changes how zsh's lexer reads `(` and `)`.
+#[derive(Clone, Copy)]
+struct Context {
+    /// The next word is in command position: `(` is a subshell, `((` arithmetic, `name=(` an array.
+    command_position: bool,
+    /// The previous word is `for`: `((` starts a loop whose words follow.
+    after_for: bool,
+    /// Inside `for (( ))`: `))` closes it.
+    arithmetic: bool,
 }
 
 impl Lexer<'_> {
     fn new(text: &str) -> Lexer<'_> {
-        Lexer { chars: text.chars().peekable() }
+        Lexer { chars: text.chars().peekable(), unclosed_quote: false }
     }
 
-    fn next(&mut self, command_position: bool, after_for: bool) -> Option<Token> {
-        while self.chars.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+    fn next(&mut self, cx: Context) -> Option<Token> {
         let mut word = String::new();
         let mut open = false;
         let op = |text: &str| Some(Token { text: text.into(), open: false });
         while let Some(&c) = self.chars.peek() {
             match c {
+                ' ' | '\t' if word.is_empty() => {
+                    self.chars.next();
+                }
+                '\\' if self.second() == Some('\n') => {
+                    // A continued line joins the next one.
+                    self.chars.next();
+                    self.chars.next();
+                }
                 ' ' | '\t' => break,
-                '<' | '>' | '('
-                    if !word.is_empty() && self.second() == Some(if c == '(' { ')' } else { '(' }) =>
-                {
-                    // `x=<(ls)` keeps a process substitution in the word; `f()` ends before `()`.
-                    if c == '(' {
-                        break;
-                    }
+                '(' if !word.is_empty() && !word.ends_with('=') && self.second() == Some(')') => break,
+                '<' | '>' if !word.is_empty() && self.second() == Some('(') => {
+                    // `x=<(ls)` keeps a process substitution in the word.
                     self.chars.next();
                     self.chars.next();
                     word.push(c);
                     word.push('(');
-                    open |= !self.group(&mut word, '(', ')');
+                    open |= !self.substitution(&mut word, ')');
                 }
                 '\n' | ';' | '|' | '&' | '<' | '>' | ')' if !word.is_empty() => {
                     // `2>` names a file descriptor; any other word ends before an operator.
@@ -140,61 +156,53 @@ impl Lexer<'_> {
                         // Process substitution, part of a word.
                         word.push(c);
                         word.push('(');
-                        open |= !self.group(&mut word, '(', ')');
+                        open |= !self.substitution(&mut word, ')');
                     } else {
                         return Some(Token { text: self.redirection(c.to_string()), open: false });
                     }
                 }
                 ')' => {
                     self.chars.next();
-                    return op(if self.chars.next_if_eq(&')').is_some() { "))" } else { ")" });
+                    let close = cx.arithmetic && self.chars.next_if_eq(&')').is_some();
+                    return op(if close { "))" } else { ")" });
                 }
                 '(' => {
                     self.chars.next();
                     if self.chars.next_if_eq(&')').is_some() {
-                        // `name()` defines a function; `()` is a word of its own.
-                        return op("()");
+                        // `name=()` is an empty array; otherwise `()` defines a function.
+                        if word.is_empty() {
+                            return op("()");
+                        }
+                        word.push_str("()");
+                        break;
                     }
                     let start = word.is_empty();
-                    if start && after_for && self.chars.next_if_eq(&'(').is_some() {
+                    if start && cx.after_for && self.chars.next_if_eq(&'(').is_some() {
                         // `for ((`: the lexer splits the arithmetic into words.
                         return op("((");
                     }
-                    if start && command_position {
+                    if start && cx.command_position {
                         if self.chars.peek() == Some(&'(') && self.arithmetic() {
                             word.push('(');
-                            open |= !self.group(&mut word, '(', ')');
+                            open |= !self.substitution(&mut word, ')');
                             continue;
                         }
                         return op("(");
                     }
-                    if command_position && word.ends_with('=') && is_assignment(&word) {
+                    if cx.command_position && word.ends_with('=') && is_assignment(&word) {
                         word.push('(');
                         return Some(Token { text: word, open: false });
                     }
                     word.push('(');
-                    open |= !self.glob_group(&mut word);
-                }
-                '$' => {
-                    self.chars.next();
-                    word.push(c);
-                    match self.chars.peek() {
-                        Some(&'(') => {
-                            word.push('(');
-                            self.chars.next();
-                            open |= !self.group(&mut word, '(', ')');
-                        }
-                        Some(&'{') => {
-                            word.push('{');
-                            self.chars.next();
-                            open |= !self.group(&mut word, '{', '}');
-                        }
-                        _ => {}
+                    if word == "=(" {
+                        open |= !self.substitution(&mut word, ')');
+                    } else {
+                        open |= !self.glob_group(&mut word);
                     }
                 }
                 _ => {
                     self.chars.next();
-                    self.push(&mut word, c);
+                    open |= !self.push(&mut word, c);
                 }
             }
         }
@@ -208,55 +216,121 @@ impl Lexer<'_> {
         rest.next()
     }
 
-    /// Push `c` to `word`, with the rest of a quote or escape it starts.
-    fn push(&mut self, word: &mut String, c: char) {
-        let ansi_c = c == '\'' && word.ends_with('$');
+    /// Push `c`, already taken, to `word`, with the rest of the quote, escape or substitution it
+    /// starts. False when a substitution is still open at the end of the text.
+    fn push(&mut self, word: &mut String, c: char) -> bool {
+        let ansi_c = c == '\'' && word.ends_with('$') && !word.ends_with("\\$");
         word.push(c);
         match c {
             '\\' => word.extend(self.chars.next()),
-            '\'' | '"' | '`' => {
+            '\'' | '`' => {
+                let mut closed = false;
                 while let Some(q) = self.chars.next() {
                     word.push(q);
-                    if q == '\\' && (c != '\'' || ansi_c) {
+                    if q == '\\' && (ansi_c || c == '`') {
                         word.extend(self.chars.next());
                     } else if q == c {
+                        closed = true;
                         break;
                     }
                 }
+                self.unclosed_quote |= !closed;
             }
+            '"' => {
+                let mut closed = false;
+                while let Some(q) = self.chars.next() {
+                    if q == '"' {
+                        word.push(q);
+                        closed = true;
+                        break;
+                    }
+                    if !self.push_in_double_quotes(word, q) {
+                        return false;
+                    }
+                }
+                self.unclosed_quote |= !closed;
+            }
+            '$' => return self.dollar(word),
             _ => {}
+        }
+        true
+    }
+
+    /// Inside double quotes: push `q`, with the escape or substitution it starts.
+    fn push_in_double_quotes(&mut self, word: &mut String, q: char) -> bool {
+        match q {
+            '\\' | '`' => self.push(word, q),
+            '$' => {
+                word.push(q);
+                self.dollar(word)
+            }
+            _ => {
+                word.push(q);
+                true
+            }
         }
     }
 
-    /// Take the text up to the `close` that matches an `open` already pushed, with quotes and
-    /// nested groups. False when the text ends first.
-    fn group(&mut self, word: &mut String, open: char, close: char) -> bool {
-        let mut depth = 1;
+    /// After a `$` already pushed: take `$(...)`, `$((...))`, `${...}` or `$[...]`.
+    fn dollar(&mut self, word: &mut String) -> bool {
+        let close = match self.chars.peek() {
+            Some('(') => ')',
+            Some('{') => '}',
+            Some('[') => ']',
+            _ => return true,
+        };
+        word.extend(self.chars.next());
+        self.substitution(word, close)
+    }
+
+    /// Take a substitution's text up to `close`, after its opening character: nested
+    /// substitutions, quotes and escapes are read whole, `(` and `)` nest inside `$(...)` except
+    /// in a `case` pattern, and a `)` inside `${...}` or `$[...]` is plain text. False when the
+    /// text ends first.
+    fn substitution(&mut self, word: &mut String, close: char) -> bool {
+        let mut depth = 0;
+        let mut case = 0;
+        let mut bare = String::new();
         while let Some(c) = self.chars.next() {
-            if c == open {
-                depth += 1;
-            } else if c == close {
-                depth -= 1;
+            if c.is_alphanumeric() || c == '_' {
+                bare.push(c);
+            } else {
+                match bare.as_str() {
+                    "case" => case += 1,
+                    "esac" if case > 0 => case -= 1,
+                    _ => {}
+                }
+                bare.clear();
             }
-            self.push(word, c);
-            if depth == 0 {
+            if c == close && depth == 0 && (close != ')' || case == 0) {
+                word.push(c);
                 return true;
+            }
+            match c {
+                '(' if close == ')' && case == 0 => depth += 1,
+                ')' if close == ')' && case == 0 => depth -= 1,
+                _ => {}
+            }
+            if !self.push(word, c) {
+                return false;
             }
         }
         false
     }
 
-    /// Take a glob group, such as `(a|b)`, after its `(`. zsh's lexer ends it early at `;`, `&`
-    /// or a newline, which then start the next word. False when the text ends first.
+    /// Take a glob group, such as `(a|b)`, after its `(`. zsh's lexer ends it early at `;` or
+    /// `&`, which then start the next word. False when the text ends first.
     fn glob_group(&mut self, word: &mut String) -> bool {
         let mut depth = 1;
-        while let Some(c) = self.chars.next_if(|c| !matches!(c, ';' | '&' | '\n')) {
+        while let Some(c) = self.chars.next_if(|c| !matches!(c, ';' | '&')) {
             match c {
                 '(' => depth += 1,
                 ')' => depth -= 1,
                 _ => {}
             }
-            self.push(word, c);
+            if !self.push(word, c) {
+                return false;
+            }
             if depth == 0 {
                 return true;
             }
@@ -352,10 +426,11 @@ pub fn at_command_position(before: &str) -> bool {
     let mut region = None;
     let mut redirect = false;
     let mut after_for = false;
-    while let Some(Token { text, open }) = lexer.next(
-        region.is_none() && !redirect && matches!(position, Position::Command),
-        std::mem::take(&mut after_for),
-    ) {
+    while let Some(Token { text, open }) = lexer.next(Context {
+        command_position: region.is_none() && !redirect && matches!(position, Position::Command),
+        after_for: std::mem::take(&mut after_for),
+        arithmetic: region == Some(Region::Arithmetic),
+    }) {
         if open {
             return false;
         }
@@ -432,36 +507,24 @@ fn is_assignment(word: &str) -> bool {
         && chars.all(|c| c.is_alphanumeric() || c == '_')
 }
 
-/// Whether the word after `before` is not a shell word of its own: `before` leaves a quote open,
-/// or ends in an escaped blank that glues the word to the previous one.
+/// Whether the word after `before` is not a shell word of its own: `before` leaves a quote or
+/// a substitution open, or ends in an escaped blank that glues the word to the previous one.
 fn word_is_quoted(before: &str) -> bool {
-    let mut open: Option<char> = None;
-    let mut ansi_c = false;
-    let mut escaped_tail = false;
-    let mut prev = None;
-    let mut chars = before.chars().peekable();
-    while let Some(c) = chars.next() {
-        match open {
-            Some('\'') if ansi_c && c == '\\' => {
-                chars.next();
-            }
-            Some('\'') if c == '\'' => open = None,
-            Some('\'') => {}
-            Some(_) if c == '\\' => {
-                chars.next();
-            }
-            Some(q) if c == q => open = None,
-            Some(_) => {}
-            None if c == '\\' => escaped_tail = chars.next().is_some() && chars.peek().is_none(),
-            None if matches!(c, '\'' | '"' | '`') => {
-                open = Some(c);
-                ansi_c = c == '\'' && prev == Some('$');
-            }
-            None => {}
+    let mut lexer = Lexer::new(before);
+    let mut word = String::new();
+    while let Some(c) = lexer.chars.next() {
+        if c == '\\' && lexer.chars.peek() == Some(&'\n') {
+            lexer.chars.next();
+            continue;
         }
-        prev = Some(c);
+        if !lexer.push(&mut word, c) {
+            return true;
+        }
+        if c == '\\' && lexer.chars.peek().is_none() {
+            return true;
+        }
     }
-    open.is_some() || escaped_tail
+    lexer.unclosed_quote
 }
 
 /// Why `expand` left the line alone.
@@ -691,6 +754,17 @@ mod tests {
             "f() { ",
             "coproc ( ",
             "for ((i=0;i<3;i++)); do ",
+            "(x=(a b)) && ",
+            "f() (x=(a b)); ",
+            "true && \\\n  ",
+            "sudo \\\n  ",
+            "FOO=\"$(echo \"a b\")\" ",
+            "x=(\"$(echo \"a)b\")\" c) ",
+            "x=$(case a in a) echo b;; esac) ",
+            "x=$(echo ${y//)/}) ",
+            "x=$[ 1 + 2 ] ",
+            "echo \\$'a\\' >/dev/null; ",
+            "arr=() ",
         ] {
             assert!(at_command_position(before), "{before:?}");
         }
@@ -734,6 +808,12 @@ mod tests {
             "for (( i = 0; ",
             "ls ((; ",
             "env -i x=( ",
+            "diff =(ls; ",
+            "echo $[a; ",
+            "local arr=() ",
+            "local -a arr=(\n ",
+            "local -a arr=( a\n ",
+            "ls \\\n",
         ] {
             assert!(!at_command_position(before), "{before:?}");
         }

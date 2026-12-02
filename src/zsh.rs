@@ -127,32 +127,49 @@ const WIDGETS: &str = r##"
   # it. s says what comes next: c a command, o an option of the precommand or a command, a the
   # argument of the last option, n an argument. x is the open region: 1 [[ ]], 2 (( )),
   # 3 an array assignment. r: the next word is a redirection's file.
-  # Only the words after the last control operator matter, unless it sits inside a region, so a
-  # long line costs a few array searches.
+  # The walk visits only words that can change the state: array searches jump over a region to
+  # its closing word, and over arguments to the next word that starts a command or a region, or
+  # to the last control operator k when no word on the way could open a region. So a long line
+  # costs a few searches, not a step per word. c matches a control operator, e also () and ((,
+  # and o a word that may open a region.
   _abx_cmdpos() {
-    local t u s=c p q l c=@CONTROL_PATTERN@
-    integer x=0 r=0 n=$1 i=1 k
-    # A control operator inside a [[, (( or array still open there ends nothing.
-    (( n )) && k=${lex[(Ib:n:)$~c]}
-    if (( k )) && (( ${lex[(Ib:k:)\[\[]} <= ${lex[(Ib:k:)\]\]]} &&
-      ${lex[(Ib:k:)\(\(]} <= ${lex[(Ib:k:)\)\)]} && ${lex[(Ib:k:)*=\(]} <= ${lex[(Ib:k:)\)]} )); then
-      i=k+1
+    local t u s=c p q l c=@CONTROL_PATTERN@ e=@STOP_PATTERN@ o='(\[\[|\(\(|*=\()'
+    integer x=0 r=0 n=$1 i j k
+    i=1
+    if (( n > 2 )); then
+      k=${lex[(Ib:n:)$~c]}
+      (( k && ${lex[(i)$~o]} > k )) && i=k+1
     fi
     for (( ; i <= n; i++ )); do
-      t=$lex[i]
       if (( x )); then
-        case $x$t in
-          (1']]'|2'))') x=0 s=n ;;
-          (3')') x=0 ;;
+        case $x in
+          (1) j=${lex[(ib:i:)\]\]]} ;;
+          (2) j=${lex[(ib:i:)\)\)]} ;;
+          (*) j=${lex[(ib:i:)\)]} ;;
         esac
+        (( j <= n )) || return 1
+        (( x == 3 )) || s=n
+        x=0 i=j
         continue
       fi
+      t=$lex[i]
       case $t in
+        # () after name= is an empty array, else a function's body follows.
+        ('()') [[ $lex[i-1] == *= ]] || s=c r=0; continue ;;
         (@CONTROL@) s=c r=0; continue ;;
         ('((') x=2; continue ;;
       esac
       if (( r )); then r=0; continue; fi
-      [[ $s == n ]] && continue
+      if [[ $s == n ]]; then
+        if (( k > i && ${lex[(ib:i:)$~o]} > k )); then
+          i=k-1
+        else
+          j=${lex[(ib:i:)$~e]}
+          (( j <= n )) || return 1
+          i=j-1
+        fi
+        continue
+      fi
       case $t in
         (*[\<\>]*)
           # Digits, then only operator characters.
@@ -514,7 +531,8 @@ fn widgets(options: &Options) -> String {
         // A character right of the cursor that continues the word: not a blank, `;`, `|`, `&` or
         // the `)` that closes a group.
         .replace("@WORD_CHAR@", &format!("[^[:space:]{}]", quote(&format!("{right_separators})"))))
-        .replace("@CONTROL_PATTERN@", &control_pattern())
+        .replace("@CONTROL_PATTERN@", &control_pattern(&[]))
+        .replace("@STOP_PATTERN@", &control_pattern(&["()", "(("]))
         .replace("@CONTROL@", &CONTROL_OPERATORS.iter().map(|o| quote(o)).collect::<Vec<_>>().join("|"))
         .replace("@PRECOMMANDS@", &precommands.join("\n"))
         .replace("@KEYWORDS@", &keywords.join("|"))
@@ -528,10 +546,13 @@ fn widgets(options: &Options) -> String {
     out
 }
 
-/// [`CONTROL_OPERATORS`] as one quoted zsh pattern, for `${argv[(I)$~c]}`.
-fn control_pattern() -> String {
+/// [`CONTROL_OPERATORS`] other than `()`, and `extra`, as one quoted zsh pattern, for
+/// `${lex[(I)$~c]}`. `()` is left out: after `name=` it is an empty array.
+fn control_pattern(extra: &[&str]) -> String {
     let ops: Vec<String> = CONTROL_OPERATORS
         .iter()
+        .filter(|o| **o != "()")
+        .chain(extra)
         .map(|o| o.replace('|', "\\|").replace('(', "\\(").replace(')', "\\)"))
         .collect();
     quote(&format!("({})", ops.join("|")))
