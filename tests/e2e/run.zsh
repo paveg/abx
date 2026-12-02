@@ -181,6 +181,8 @@ t_line 'command abbreviation expands on space' 'gs ' 'git status ' 11
 t_line 'command abbreviation stays put in argument position' 'echo gs ' 'echo gs ' 8
 t_line 'global abbreviation expands in argument position' 'ls G ' 'ls | grep ' 10
 t_line 'global abbreviation stays inside an open process substitution' 'diff <(sort a G ' 'diff <(sort a G ' 16
+t_line 'global abbreviation stays inside an open for ((' 'for (( i=0; G ' 'for (( i=0; G ' 14
+t_line 'a backslash-newline glues the next word to sudo' $'a; sudo\\\x16\nG ' $'a; sudo\\\nG ' 11
 t_line 'expands after sudo' 'sudo gs ' 'sudo git status ' 16
 t_line 'expands after a pipe' 'ls | gs ' 'ls | git status ' 16
 t_line 'expands after &&' 'make && gs ' 'make && git status ' 19
@@ -206,6 +208,30 @@ t_line 'expands right after a pipe' 'a|gs ' 'a|git status ' 13
 # abx expand walks its own split of the line, so both must agree. Each entry is the text typed
 # before gs, then 1 when gs expands there.
 cmdpos_cases=(
+  'repeat 3 ' 1
+  'echo repeat 3 ' 0
+  'if [[ a ]] { (' 1
+  'if [[ a ]] { for x (a b) ' 1
+  'for (( i=0; i<3; i++ )) do for x (a b) ' 1
+  'if [[ -n $a ]] { [[ -n $b && ' 0
+  'while (( 1 )) { A=(a; ' 0
+  'if (( a )) { (( b && ' 0
+  'if [[ x ]] then ' 1
+  'for x (a b) (' 0
+  'repeat 3 A=(a; ' 0
+  $'[[ -n $x &&\n' 0
+  'case x in c) ( < f ls | ' 1
+  '2>/dev/null <-> x [[ ; ' 1
+  $'echo a(> b\n' 1
+  'for x (a; b) ' 1
+  'echo; for x (a; b) ' 1
+  'for x (a; ' 0
+  'for x (a b) for y (c d) ' 1
+  'for x (a;b) for y (c;d) for z (e;f) ' 1
+  'coproc for x (a b) ' 1
+  'for x in a b; do ' 1
+  'for x in ' 0
+  'ls (a > /dev/null | ' 1
   'repeat 3 ( ' 1
   'if [[ -n $x ]] ( ' 1
   'while (( i < 3 )) ( ' 1

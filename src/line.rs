@@ -385,11 +385,20 @@ impl Lexer<'_> {
         false
     }
 
-    /// Take a glob group, such as `(a|b)`, after its `(`. zsh's lexer ends it early at `;` or
-    /// `&`, which then start the next word. False when the text ends first.
+    /// Take a glob group, such as `(a|b)`, after its `(`. zsh's lexer ends it early at `;`,
+    /// `&`, `<` or `>` (but not at a numeric range such as `<1-3>`), which then start the next
+    /// word. False when the text ends first.
     fn glob_group(&mut self, word: &mut String) -> bool {
         let mut depth = 1;
-        while let Some(c) = self.chars.next_if(|c| !matches!(c, ';' | '&')) {
+        loop {
+            let range = self.numeric_range();
+            if range > 0 {
+                for _ in 0..range {
+                    word.extend(self.chars.next());
+                }
+                continue;
+            }
+            let Some(c) = self.chars.next_if(|c| !matches!(c, ';' | '&' | '<' | '>')) else { break };
             match c {
                 '(' => depth += 1,
                 ')' => depth -= 1,
@@ -456,7 +465,8 @@ impl Lexer<'_> {
 /// only the characters `<>&|!-`, with at least one `<` or `>`.
 fn is_redirection(token: &str) -> bool {
     let op = token.trim_start_matches(|c: char| c.is_ascii_digit());
-    op.contains(['<', '>']) && op.chars().all(|c| "<>&|!-".contains(c))
+    // `<->` is a glob that matches any number.
+    token != "<->" && op.contains(['<', '>']) && op.chars().all(|c| "<>&|!-".contains(c))
 }
 
 /// What the next word is, given the words before it.
@@ -503,19 +513,29 @@ fn walk(before: &str) -> Option<bool> {
     // zsh's lexer splits off a `(` that starts a word after a closing `]]` or `))`, within two
     // words after `repeat`, and right after `for NAME`, where it opens the word list.
     let mut closed = false;
+    // After a `for NAME ( )` word list, zsh's lexer reads the rest of the command as if it were
+    // not in command position: `(gs` and `A=(a` stay words.
+    let (mut in_list, mut after_list) = (false, false);
     let mut nested = 0u32;
     let mut after_repeat = 0u8;
     let mut after_loop = 0u8;
     let mut last_was_separator = false;
-    while let Some(Token { text, open }) = lexer.next(Context {
-        command_position: region.is_none() && !redirect && matches!(position, Position::Command),
-        after_for: std::mem::take(&mut after_for),
-        arithmetic: region == Some(Region::Arithmetic),
-        paren_splits: std::mem::take(&mut closed)
-            || region.is_none() && (after_repeat > 0 || after_loop == 1)
-            || region == Some(Region::Array) && last_was_separator,
-        test: region == Some(Region::Test),
-    }) {
+    loop {
+        let was_closed = std::mem::take(&mut closed);
+        let Some(Token { text, open }) = lexer.next(Context {
+            command_position: region.is_none()
+                && !redirect
+                && !after_list
+                && matches!(position, Position::Command),
+            after_for: std::mem::take(&mut after_for),
+            arithmetic: region == Some(Region::Arithmetic),
+            paren_splits: was_closed
+                || region.is_none() && !after_list && (after_repeat > 0 || after_loop == 1)
+                || region == Some(Region::Array) && last_was_separator,
+            test: region == Some(Region::Test),
+        }) else {
+            break;
+        };
         if open {
             return None;
         }
@@ -523,6 +543,7 @@ fn walk(before: &str) -> Option<bool> {
         after_for = region.is_none() && token == "for";
         last_was_separator = token == ";";
         let word_list = after_loop == 1;
+        let repeat_count = after_repeat == 2;
         after_repeat = after_repeat.saturating_sub(1);
         after_loop = after_loop.saturating_sub(1);
         if let Some(r) = region {
@@ -535,7 +556,10 @@ fn walk(before: &str) -> Option<bool> {
                 // After a newline in an array, zsh's lexer splits `(a|b)` into words.
                 (Region::Array, "(") => nested += 1,
                 (Region::Array, ")") if nested > 0 => nested -= 1,
-                (Region::Array, ")") => region = None,
+                (Region::Array, ")") => {
+                    region = None;
+                    after_list = std::mem::take(&mut in_list);
+                }
                 _ => {}
             }
             continue;
@@ -543,6 +567,13 @@ fn walk(before: &str) -> Option<bool> {
         if token.starts_with("((") && token.ends_with("))") {
             // `while (( i < 3 )) ( ...`: a `(` after the arithmetic is a subshell.
             closed = true;
+        }
+        if was_closed && KEYWORDS.contains(&token) {
+            // `if [[ a ]] { cmd`, `for (( ... )) do cmd`: the keyword starts the body, and zsh's
+            // lexer still splits a `(` after it.
+            position = Position::Command;
+            closed = true;
+            continue;
         }
         if matches!(position, Position::Command) && !redirect {
             match token {
@@ -554,12 +585,26 @@ fn walk(before: &str) -> Option<bool> {
         if token == "(" && word_list {
             // `for f (a b) cmd`: the word list, then the command.
             region = Some(Region::Array);
+            in_list = true;
             position = Position::Command;
+        } else if word_list && token.len() > 1 && token.starts_with('(') {
+            // The word list in one word, as zsh's lexer reads it after another word list, or
+            // a word that the lexer ended early at `;`.
+            if !token.ends_with(')') {
+                region = Some(Region::Array);
+                in_list = true;
+            }
+            position = Position::Command;
+        } else if repeat_count && region.is_none() {
+            // `repeat 3 cmd`: the count, then a command.
+            position = Position::Command;
+            continue;
         } else if token == "(" && !redirect {
             position = Position::Command;
         } else if CONTROL_OPERATORS.contains(&token) {
             position = Position::Command;
             redirect = false;
+            after_list = false;
         } else if token == "((" {
             region = Some(Region::Arithmetic);
         } else if std::mem::take(&mut redirect) {
@@ -628,7 +673,15 @@ fn is_assignment(word: &str) -> bool {
 /// a substitution, a glob group or an array open, or ends in an escaped blank that glues the
 /// word to the previous one.
 fn word_is_quoted(before: &str) -> bool {
-    walk(before).is_none() || leaves_quote_open(before)
+    walk(before).is_none() || leaves_quote_open(before) || continues_word(before)
+}
+
+/// Whether `before` ends in a backslash-newline right after a word, which zsh joins to the
+/// next word: `sudo\<newline>gs` is `sudogs`.
+fn continues_word(before: &str) -> bool {
+    let Some(rest) = before.strip_suffix("\\\n") else { return false };
+    let escapes = rest.len() - rest.trim_end_matches('\\').len();
+    escapes % 2 == 0 && rest.ends_with(|c: char| !c.is_whitespace() && !";|&()".contains(c))
 }
 
 fn leaves_quote_open(before: &str) -> bool {
@@ -885,6 +938,13 @@ mod tests {
             "x=$(case a in a) echo b;; esac) ",
             "cat $(ls case.txt); ",
             "repeat 3 ( ",
+            "for x (a; b) ",
+            "for x (a b) for y (c d) ",
+            "coproc for x (a b) ",
+            "ls (a > /dev/null | ",
+            "case x in c) ( < f ls | ",
+            "2>/dev/null <-> x [[ ; ",
+            "<-> x [[\n",
             "if [[ -n $x ]] ( ",
             "while (( i < 3 )) ( ",
             "for f (a b) ",
@@ -912,6 +972,8 @@ mod tests {
         for before in [
             "<1-10>.txt ",
             "for f (",
+            "for x (a; ",
+            "for x in ",
             "echo for f (",
             "echo repeat 3 (",
             "case x in a) ls; x=(\ny=(b)\n",
@@ -986,6 +1048,7 @@ mod tests {
             "echo \"foo G",
             "diff <(sort a G",
             "for (( i = 0; i < G",
+            "for (( i=0; G",
             "vim =(ls G",
             "ls *.(c|h G",
             "local a=(x G",
