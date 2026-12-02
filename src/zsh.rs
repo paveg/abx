@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::abbr::{AbbrSet, Scope};
 use crate::config::{Options, Style};
-use crate::line::{KEYWORDS, PRECOMMANDS, SEPARATORS};
+use crate::line::{CONTROL_OPERATORS, KEYWORDS, PRECOMMANDS, SEPARATORS};
 
 /// Quote `s` as one zsh word whose value is exactly `s`. Everything sits inside single quotes,
 /// and each `'` is written as `'\''`. A quoted run never holds `''`, so the word reads the same
@@ -121,36 +121,192 @@ pub fn quote_path(p: &Path) -> String {
 }
 
 const WIDGETS: &str = r##"
-  # Status 0 when $1, the text before the word, puts the word in command position. Reads the
-  # words after the last separator. Assignments, keywords, and precommands with their options
-  # keep command position. Any other word ends it. s says what comes next: c a command,
-  # o an option of the precommand or a command, a the argument of the last option.
+  # Status 0 when lex[1,$1], zsh's lexer's words before the word in the caller's lex, put the
+  # word in command position. A control operator starts a command. Assignments, keywords, and precommands with
+  # their options keep command position, a redirection skips its file, and any other word ends
+  # it. s says what comes next: c a command, o an option of the precommand or a command, a the
+  # argument of the last option, n an argument, k a keyword or an argument after ]] or )), f and
+  # l the NAME and word list of for, r the count of repeat. x is the
+  # open region: 1 [[ ]], 2 (( )), 3 an array assignment or a for word list. r: the next word is
+  # a redirection's file.
+  # The walk visits only words that can change the state: array searches jump over a region to
+  # its closing word, and over arguments to the next word that starts a command or a region, or
+  # to the last control operator k when no word on the way could open a region. So a long line
+  # costs a few searches, not a step per word. c matches a control operator, e also () and ((,
+  # and o a word that may open a region.
+  # Set z to the index of the ) that closes the array whose first word is at $1. After a newline
+  # in an array, ${(z)} splits a glob group such as (a|b) into words, so a ( or name=( word
+  # nests. Past the end when it is still open.
+  _abx_close() {
+    integer a=$1 b=1 g
+    while (( b )); do
+      z=${lex[(ib:a:)\)]} g=${lex[(ib:a:)(\(|*=\()]}
+      if (( g < z )); then b+=1 a=g+1; else b=b-1 a=z+1; fi
+      (( z <= $#lex )) || return
+    done
+  }
   _abx_cmdpos() {
-    local t s=c p IFS=$' \t'
-    for t in ${=${1##*@SEPARATOR@}}; do
+    local t u s=c p q l c=@CONTROL_PATTERN@ e=@STOP_PATTERN@ o='(\[\[|\(\(|*=\(|\()'
+    integer x=0 r=0 n=$1 i j k m f g h z
+    i=1
+    if (( n > 2 )); then
+      # Start after the last control operator j that no region spans. In valid shell only &&
+      # and || sit inside [[ ]], and only ; (or a newline) inside (( )), an array or a for
+      # NAME ( ) word list, so j's kind says which regions to check. Of each kind, the last
+      # opener before j closes last, so a few searches tell whether j is inside one; if it is,
+      # step back before that opener.
+      k=${lex[(Ib:n:)$~c]}
+      j=k
+      while (( j )); do
+        h=0
+        case $lex[j] in
+          ('&&'|'||')
+            g=${lex[(Ib:j:)\[\[]}
+            (( g )) && f=g h=${lex[(ib:g:)\]\]]} ;;
+          (';')
+            # A newline inside [[ ]] is a ; word too.
+            if [[ $LBUFFER == *$'\n'* ]]; then
+              g=${lex[(Ib:j:)\[\[]}
+              (( g )) && f=g h=${lex[(ib:g:)\]\]]}
+            fi
+            g=${lex[(Ib:j:)\(\(]}
+            (( g )) && { m=${lex[(ib:g:)\)\)]}; (( m > h )) && f=g h=m }
+            g=${lex[(Ib:j:)(for|foreach|select)]}
+            # The word list is a ( word, or a word that ${(z)} began with ( and ended at ;.
+            if (( g )) && [[ $lex[g+2] == \(* && $lex[g+2] != \(*\) ]]; then
+              m=${lex[(ib:g+3:)\)]}
+              (( m > h )) && f=g h=m
+            fi
+            g=${lex[(Ib:j:)*=\(]}
+            if (( g )) && [[ $LBUFFER == *$'\n'* ]]; then
+              # After a newline inside an array, ${(z)} splits name=( and ( words, so arrays
+              # can nest and the last one need not be the outermost: go over the outermost
+              # arrays from the start, each jumping to its closing ), to find one spanning j.
+              g=${lex[(i)*=\(]}
+              while (( g < j )); do
+                _abx_close $(( g + 1 ))
+                (( z > j )) && break
+                g=${lex[(ib:z:)*=\(]}
+              done
+              (( g < j && z > h )) && f=g h=z
+            elif (( g )); then
+              _abx_close $(( g + 1 ))
+              (( z > h )) && f=g h=z
+            fi ;;
+        esac
+        (( h < j )) && { i=j+1; break }
+        # A bounded number of steps back; past that, walk from the start, which costs one pass.
+        (( ++r > 16 )) && break
+        j=${lex[(Ib:f:)$~c]}
+      done
+      r=0
+      m=0
+    fi
+    for (( ; i <= n; i++ )); do
+      if (( x )); then
+        case $x in
+          (1) j=${lex[(ib:i:)\]\]]} ;;
+          (2) j=${lex[(ib:i:)\)\)]} ;;
+          (*) _abx_close i; j=z ;;
+        esac
+        (( j <= n )) || return 1
+        (( x == 3 )) || s=k
+        x=0 i=j
+        continue
+      fi
+      t=$lex[i]
+      case $t in
+        # () after name= is an empty array, else a function's body follows.
+        ('()') [[ $lex[i-1] == *= ]] || s=c r=0; continue ;;
+        (@CONTROL@) s=c r=0; continue ;;
+        ('((') x=2; continue ;;
+        # zsh's lexer splits off this ( only where it starts a subshell, or for NAME's word list.
+        ('(')
+          if (( i > 2 )) && [[ $lex[i-2] == (for|foreach|select) ]] &&
+            [[ i -eq 3 || $lex[i-3] == ($~c|\(|\)|\{|\!|then|else|elif|do|if|while|until|time|coproc) ]]; then
+            x=3
+          fi
+          s=c r=0; continue ;;
+      esac
+      if (( r )); then r=0; continue; fi
+      # f: the NAME after for; l: a word list that ${(z)} kept in one word, such as (c d) after
+      # another short for, or in.
+      case $s in
+        # k: right after ]] or )), where a keyword such as { or then starts the body.
+        (k)
+          case $t in
+            (@KEYWORDS@) s=c; continue ;;
+          esac
+          s=n ;;
+        (f) s=l; continue ;;
+        (r) s=c; continue ;;
+        (l)
+          # A word list that ${(z)} ended early at ; runs on to its own ) word.
+          if [[ $t == \(*\) ]]; then s=c
+          elif [[ $t == \(* ]]; then s=c x=3
+          else s=n; fi
+          continue ;;
+      esac
+      # ${(z)} makes a name=( word only for an array, even as an argument (repeat 3 a=(x)).
+      if [[ $s == n && $t == *=\( ]]; then x=3; continue; fi
+      if [[ $s == n ]]; then
+        # m caches the next region opener, so a long line is searched once, not per command.
+        (( m >= i )) || m=${lex[(ib:i:)$~o]}
+        if (( k > i && m > k )); then
+          i=k-1
+        else
+          j=${lex[(ib:i:)$~e]}
+          (( j <= n )) || return 1
+          i=j-1
+        fi
+        continue
+      fi
+      case $t in
+        (*[\<\>]*)
+          # Digits, then only operator characters, but not the glob <->.
+          u=${t#${t%%[^0-9]*}}
+          [[ $u == *[^\<\>\&\|\!-]* || $t == '<->' ]] || { r=1; continue } ;;
+      esac
       case $s in
         (a) s=o; continue ;;
         (o)
           case $t in
             (--) s=c; continue ;;
-            (--*) continue ;;
+            (--*) [[ -n $l && $t == ${~l} ]] && s=n; continue ;;
             (-*)
               # The first letter that takes an argument takes the rest of the word, or the next
-              # word when it is the last letter.
-              t=${t#-}
-              [[ -n $p && -n $t && -z ${t#*${~p}} ]] && s=a
+              # word when it is the last letter. A stop letter before it ends command position.
+              t=${t#-} u=$t
+              [[ -n $p ]] && u=${t%%${~p}*}
+              if [[ -n $q && $u == *${~q}* ]]; then
+                s=n
+              elif [[ -n $p && -n $t && -z ${t#*${~p}} ]]; then
+                s=a
+              fi
               continue ;;
           esac ;;
       esac
       s=c
       case $t in
 @PRECOMMANDS@
-        (@KEYWORDS@) ;;
-        ([[:alpha:]_]*=*) [[ ${${t%%=*}%+} != *[^[:alnum:]_]* ]] || return 1 ;;
-        (*) return 1 ;;
+        (@KEYWORDS@|'(') ;;
+        (for|foreach|select) s=f ;;
+        (repeat) s=r ;;
+        ('[[') x=1 ;;
+        ([[:alpha:]_]*=*)
+          # name[key]=value sets an element.
+          u=${${t%%=*}%+}
+          [[ $u == *\[*\] ]] && u=${u%%\[*}
+          if [[ $u == *[^[:alnum:]_]* ]]; then
+            s=n
+          elif [[ $t == "${t%%=*}=(" ]]; then
+            x=3
+          fi ;;
+        ('(('*'))') s=k ;;
+        (*) s=n ;;
       esac
     done
-    [[ $s != a ]]
+    [[ $s == [co] ]] && (( ! x && ! r ))
   }
 
   # Expand the word left of the cursor. Status 0: expanded. 1: left alone.
@@ -163,23 +319,24 @@ const WIDGETS: &str = r##"
     emulate -L zsh
     [[ $CONTEXT == start && $RBUFFER != @WORD_CHAR@* ]] || return 1
     local w=${LBUFFER##*@WORD_END@}
-    [[ -n $w ]] || return 1
+    [[ -n $w ]] && (( ${+_abx_cmd[$w]} || ${+_abx_glo[$w]} )) || return 1
     local pre=${LBUFFER[1,${#LBUFFER}-${#w}]} v r
     integer m=0
-    if (( ${+_abx_cmd[$w]} )) && _abx_cmdpos "$pre"; then
-      v=${_abx_cmd[$w]}
-      if (( ${+_abx_cmd_r[$w]} )); then r=${_abx_cmd_r[$w]}; m=1; fi
-    elif (( ${+_abx_glo[$w]} )); then
-      v=${_abx_glo[$w]}
-      if (( ${+_abx_glo_r[$w]} )); then r=${_abx_glo_r[$w]}; m=1; fi
-    else
-      return 1
-    fi
     # zsh's own lexer: the last word differs from $w inside a quote or after an escaped blank.
     # Assign to an array first: a one-word ${(z)...} nested in ${...[-1]} is a scalar, so it would index a character.
     local -a lex
     lex=(${(z)LBUFFER})
     [[ ${lex[-1]} == "$w" ]] || return 1
+    if (( ${+_abx_cmd[$w]} )) && _abx_cmdpos $(( $#lex - 1 )); then
+      v=${_abx_cmd[$w]}
+      if (( ${+_abx_cmd_r[$w]} )); then r=${_abx_cmd_r[$w]}; m=1; fi
+    elif (( ${+_abx_glo[$w]} )) && [[ ${lex[(I)\(\(]} -le ${lex[(I)\)\)]} ]]; then
+      # Not inside an open for ((, whose words ${(z)} splits at ;.
+      v=${_abx_glo[$w]}
+      if (( ${+_abx_glo_r[$w]} )); then r=${_abx_glo_r[$w]}; m=1; fi
+    else
+      return 1
+    fi
 @PEEK@    LBUFFER=$pre$v
 @MARK_EXPANDED@    (( m )) || return 0
     RBUFFER=$r$RBUFFER
@@ -250,7 +407,6 @@ const WIDGETS: &str = r##"
       for k in ' ' ';' '|' '&'; do
         bindkey -M $km $k abx-expand
       done
-      bindkey -M $km '^ ' abx-literal-space
     done
     for k in ' ' ';' '|' '&'; do
       bindkey -M isearch $k self-insert
@@ -438,14 +594,28 @@ pub fn script(abbrs: &AbbrSet, options: &Options, sync: Option<&Sync>) -> String
 /// The widget functions, with the line rules from `line.rs` filled in, and the highlight hook
 /// when an option turns it on. Placeholders that start a line take whole lines or nothing.
 fn widgets(options: &Options) -> String {
-    let separators: String = SEPARATORS.iter().collect();
     let blank_separators: String = SEPARATORS.iter().filter(|c| !c.is_whitespace()).collect();
+    // Right of the cursor, a `(` would join the word: `gs()` defines a function.
+    let right_separators: String = blank_separators.chars().filter(|&c| c != '(').collect();
     let precommands: Vec<String> = PRECOMMANDS
         .iter()
         .map(|p| {
-            let letters = p.options_with_argument;
-            let pattern = if letters.is_empty() { quote("") } else { quote(&format!("[{letters}]")) };
-            format!("        ({}) s=o p={pattern} ;;", quote(p.name))
+            if !p.runs_command {
+                return format!("        ({}) s=n ;;", quote(p.name));
+            }
+            let class =
+                |letters: &str| if letters.is_empty() { quote("") } else { quote(&format!("[{letters}]")) };
+            let long = if p.stop_long_options.is_empty() {
+                quote("")
+            } else {
+                quote(&format!("({})", p.stop_long_options.join("|")))
+            };
+            format!(
+                "        ({}) s=o p={} q={} l={long} ;;",
+                quote(p.name),
+                class(p.options_with_argument),
+                class(p.stop_options)
+            )
         })
         .collect();
     let keywords: Vec<String> = KEYWORDS.iter().map(|k| quote(k)).collect();
@@ -456,10 +626,12 @@ fn widgets(options: &Options) -> String {
     let expanded = options.highlight_expanded.as_ref();
     let mut out = WIDGETS
         .replace("@WORD_END@", &format!("[[:space:]{}]", quote(&blank_separators)))
-        // A character right of the cursor that continues the word: not a blank, a separator or
+        // A character right of the cursor that continues the word: not a blank, `;`, `|`, `&` or
         // the `)` that closes a group.
-        .replace("@WORD_CHAR@", &format!("[^[:space:]{}]", quote(&format!("{blank_separators})"))))
-        .replace("@SEPARATOR@", &format!("[{}]", quote(&separators)))
+        .replace("@WORD_CHAR@", &format!("[^[:space:]{}]", quote(&format!("{right_separators})"))))
+        .replace("@CONTROL_PATTERN@", &control_pattern(&[]))
+        .replace("@STOP_PATTERN@", &stop_pattern())
+        .replace("@CONTROL@", &CONTROL_OPERATORS.iter().map(|o| quote(o)).collect::<Vec<_>>().join("|"))
         .replace("@PRECOMMANDS@", &precommands.join("\n"))
         .replace("@KEYWORDS@", &keywords.join("|"))
         .replace("@PEEK@", if pending.is_some() { PEEK } else { "" })
@@ -470,6 +642,25 @@ fn widgets(options: &Options) -> String {
         out.push_str(UNHOOK);
     }
     out
+}
+
+/// [`CONTROL_OPERATORS`] other than `()`, and `extra`, as one quoted zsh pattern, for
+/// `${lex[(I)$~c]}`. `()` is left out: after `name=` it is an empty array.
+/// Words where a walk over arguments stops: control operators, `()`, `((`, `(` and a `name=(`
+/// array opener.
+fn stop_pattern() -> String {
+    let control = control_pattern(&["()", "((", "("]);
+    format!("{}|*=\\()'", control.strip_suffix(")'").expect("a quoted group"))
+}
+
+fn control_pattern(extra: &[&str]) -> String {
+    let ops: Vec<String> = CONTROL_OPERATORS
+        .iter()
+        .filter(|o| **o != "()")
+        .chain(extra)
+        .map(|o| o.replace('|', "\\|").replace('(', "\\(").replace(')', "\\)"))
+        .collect();
+    quote(&format!("({})", ops.join("|")))
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -735,9 +926,17 @@ mod tests {
     fn tables_from_line_rs_are_emitted() {
         let s = script(&AbbrSet::default(), &Options::default(), None);
         assert!(s.contains("local w=${LBUFFER##*[[:space:]';|&(']}\n"));
-        assert!(s.contains("for t in ${=${1##*[';|&(\n']}}; do\n"));
-        assert!(s.contains("        ('sudo') s=o p='[CDRTUacgprtu]' ;;\n"));
-        assert!(s.contains("        ('noglob') s=o p='' ;;\n"));
-        assert!(s.contains("        ('if'|'then'|'else'|'elif'|'do'|'while'|'until'|'!'|'{'|'time') ;;\n"));
+        assert!(s.contains(
+            "        (';'|';;'|';&'|';|'|'&'|'&|'|'&!'|'|'|'|&'|'&&'|'||'|'()') s=c r=0; continue ;;\n"
+        ));
+        assert!(s.contains(
+            "        ('sudo') s=o p='[CDRTUacgprtu]' q='[eKlv]' l='(--edit|--list|--validate|--remove-timestamp)' ;;\n"
+        ));
+        assert!(s.contains("        ('command') s=o p='' q='[vV]' l='' ;;\n"));
+        assert!(s.contains("        ('builtin') s=n ;;\n"));
+        assert!(s.contains("        ('noglob') s=o p='' q='' l='' ;;\n"));
+        assert!(s.contains(
+            "        ('if'|'then'|'else'|'elif'|'do'|'while'|'until'|'!'|'{'|'time'|'coproc'|'(') ;;\n"
+        ));
     }
 }

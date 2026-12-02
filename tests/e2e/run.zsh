@@ -83,6 +83,8 @@ _t_report() {
 }
 zle -N _t_report
 bindkey '^Xr' _t_report
+# abx binds no key to abx-literal-space; a user binds one after the loader.
+bindkey '^Xl' abx-literal-space
 _t_line_init() { : >| $T/init$(( ++_t_inits )); }
 zle -N zle-line-init _t_line_init
 preexec() {
@@ -178,6 +180,9 @@ t_ready
 t_line 'command abbreviation expands on space' 'gs ' 'git status ' 11
 t_line 'command abbreviation stays put in argument position' 'echo gs ' 'echo gs ' 8
 t_line 'global abbreviation expands in argument position' 'ls G ' 'ls | grep ' 10
+t_line 'global abbreviation stays inside an open process substitution' 'diff <(sort a G ' 'diff <(sort a G ' 16
+t_line 'global abbreviation stays inside an open for ((' 'for (( i=0; G ' 'for (( i=0; G ' 14
+t_line 'a backslash-newline glues the next word to sudo' $'a; sudo\\\x16\nG ' $'a; sudo\\\nG ' 11
 t_line 'expands after sudo' 'sudo gs ' 'sudo git status ' 16
 t_line 'expands after a pipe' 'ls | gs ' 'ls | git status ' 16
 t_line 'expands after &&' 'make && gs ' 'make && git status ' 19
@@ -198,9 +203,161 @@ t_line 'ampersand triggers expansion' 'gs&' 'git status&' 11
 t_line 'expands right after a semicolon' 'ls;gs ' 'ls;git status ' 14
 t_line 'expands right after &&' 'a&&gs ' 'a&&git status ' 14
 t_line 'expands right after a pipe' 'a|gs ' 'a|git status ' 13
+
+# Command position, typed and as `abx expand` reports it: the widget walks zsh's lexer words and
+# abx expand walks its own split of the line, so both must agree. Each entry is the text typed
+# before gs, then 1 when gs expands there.
+cmdpos_cases=(
+  'repeat 3 ' 1
+  'echo repeat 3 ' 0
+  'if [[ a ]] { (' 1
+  'if [[ a ]] { for x (a b) ' 1
+  'for (( i=0; i<3; i++ )) do for x (a b) ' 1
+  'if [[ -n $a ]] { [[ -n $b && ' 0
+  'while (( 1 )) { A=(a; ' 0
+  'if (( a )) { (( b && ' 0
+  'if [[ x ]] then ' 1
+  'for x (a b) (' 0
+  'repeat 3 A=(a; ' 0
+  $'[[ -n $x &&\n' 0
+  'case x in c) ( < f ls | ' 1
+  '2>/dev/null <-> x [[ ; ' 1
+  $'echo a(> b\n' 1
+  'for x (a; b) ' 1
+  'echo; for x (a; b) ' 1
+  'for x (a; ' 0
+  'for x (a b) for y (c d) ' 1
+  'for x (a;b) for y (c;d) for z (e;f) ' 1
+  'coproc for x (a b) ' 1
+  'for x in a b; do ' 1
+  'for x in ' 0
+  'ls (a > /dev/null | ' 1
+  'repeat 3 ( ' 1
+  'if [[ -n $x ]] ( ' 1
+  'while (( i < 3 )) ( ' 1
+  'for f (a b) ' 1
+  'for f (' 0
+  'echo for f (' 0
+  'assoc[key]=(a b) ' 1
+  $'case x in a) ls; x=(\ny=(b)\n' 0
+  'x=$(if true; then case x in a) echo;; esac; fi) ' 1
+  'x=$(case x in a) esac) ' 1
+  'x=$({ case x in a) echo;; esac }) ' 1
+  'echo $(ls(case)); ' 1
+  $'x=(\n(a) ' 0
+  $'x=(a\n(b|c) ' 0
+  $'path=(\n  /usr/bin\n  (/opt|/usr/local)/bin(N)\n  ' 0
+  $'x=(a\ny=(b) ' 0
+  $'x=(a\n(b))\n' 1
+  '{x=1 ' 1
+  '{sudo ' 1
+  'if true; then {command ' 1
+  'x=*.<-> ' 1
+  '<1-10>.txt ' 0
+  "echo \\\\\$'a\\'b'; " 1
+  'cat $(ls case.txt); ' 1
+  'cd $(dirname tests/case/x) && ' 1
+  'echo "$(echo case)"; ' 1
+  'diff <(sort case.txt) b && ' 1
+  'vim =(cat case.md); ' 1
+  'for (( ' 0
+  'for (( i = 0; ' 0
+  'for (( i = 0; i < 3; i++ )); do ' 1
+  '(( ' 0
+  'echo $(( 1 + ' 0
+  'print data >| ' 0
+  'print data >& ' 0
+  'print data &> ' 0
+  'print data >>| ' 0
+  'cat <<< ' 0
+  '> out ' 1
+  '2>/dev/null ' 1
+  'ls 2>&1 | ' 1
+  'arr=(' 0
+  'arr=( a ' 0
+  'arr+=(' 0
+  'arr=(a b) ' 1
+  'x=1 arr=(a) ' 1
+  '[[ a -eq 1 || ' 0
+  '[[ x ]] ' 0
+  '[[ -n x ]] && ' 1
+  'echo [[ a || ' 1
+  'command -v ' 0
+  'command -V ' 0
+  'command -p ' 1
+  'sudo -e ' 0
+  'sudo -El ' 0
+  'sudo --list ' 0
+  'sudo -u root -E ' 1
+  'sudo -k ' 1
+  'builtin ' 0
+  '( ' 1
+  'echo ( ' 0
+  'echo "a; b" ' 0
+  'echo "a; b"; ' 1
+  'FOO="a b" ' 1
+  'FOO=$(pwd) ' 1
+  'FOO=${x:-a b} ' 1
+  'x=$((1+2)) ' 1
+  'x=<(ls) ' 1
+  'sudo -u $(whoami) ' 1
+  '> $(echo x) ' 1
+  'arr=($(ls)); ' 1
+  'files=(*(.)); ' 1
+  'arr=("${(@)x}"); ' 1
+  'x=(a(b)); ' 1
+  'arr=(a (b) ' 0
+  '((echo hi) && ' 1
+  'ls -d ((#i)readme)*; ' 1
+  '>&- ' 1
+  '2>&- ' 1
+  '<&- ' 1
+  '12> out ' 0
+  'f() ( ' 1
+  'f () ' 1
+  'f() { ' 1
+  'echo $( ' 0
+  'echo $(ls; ' 0
+  'diff <(' 0
+  'x=$(' 0
+  'echo ${x ' 0
+  '[[ ( a || ' 0
+  '(x=(a b)) && ' 1
+  '(cd /tmp && arr=(*.txt)) | ' 1
+  'FOO="$(echo "a b")" ' 1
+  'FOO="${x:-"y z"}" ' 1
+  'echo "$(echo "it'\''s")" && ' 1
+  'x=$(case a in a) echo b;; esac) ' 1
+  'x=$(echo ${y//)/}) ' 1
+  'x=$[ 1 + 2 ] ' 1
+  'echo \$'\''a\'\'' >/dev/null; ' 1
+  'diff =(ls; ' 0
+  'echo $[a; ' 0
+  'local arr=() ' 0
+  'typeset -a files=() ' 0
+  'arr=() ' 1
+  'coproc ( ' 1
+)
+local before want got
+for before want in $cmdpos_cases; do
+  got=$($ABX_BIN expand "${before}gs")
+  integer agrees=0
+  [[ $got == "${before}git status" ]] && (( want )) && agrees=1
+  [[ $got == 'not expanded:'* ]] && (( ! want )) && agrees=1
+  t_result "abx expand agrees on ${(qqqq)before}" $agrees "got: ${(qqqq)got}"
+  # Ctrl+V before a newline inserts it instead of accepting the line.
+  typed=${before//$'\n'/$'\x16\n'}
+  if (( want )); then
+    t_line "expands after ${(qqqq)before}" "${typed}gs " "${before}git status "
+  else
+    t_line "stays put after ${(qqqq)before}" "${typed}gs " "${before}gs "
+  fi
+done
 t_line 'cursor marker places the cursor and drops the space' 'gcm ' 'git commit -m ""' 15
 t_line 'typing continues at the cursor marker' 'gcm fix' 'git commit -m "fix"' 18
-t_line 'ctrl+space inserts a space without expanding' 'gs'$'\0' 'gs ' 3
+t_line 'abx-literal-space inserts a space without expanding' 'gs'$'\x18''l' 'gs ' 3
+# Ctrl+Space keeps set-mark-command: mark after hello, go to the start, swap point and mark.
+t_line 'ctrl+space still sets the mark' 'echo hello'$'\0\x01\x18\x18''X' 'echo helloX' 11
 t_line 'no expansion inside an open quote' 'echo "a G ' 'echo "a G ' 10
 t_line 'keys may contain dots' '.. ' 'cd .. ' 6
 t_line 'keys may contain glob characters' 'g* ' 'echo glob ' 10
@@ -213,6 +370,7 @@ t_expect 'enter does not expand with text right of the cursor' 'gs:'
 t_ready
 t_line 'expands with a blank right of the cursor' ' x'$'\x01''gs ' 'git status  x' 11
 t_line 'expands with a separator right of the cursor' ';ls'$'\x01''gs ' 'git status ;ls' 11
+t_line 'no expansion with an opening parenthesis right of the cursor' '()'$'\x01''gs ' 'gs ()' 3
 t_line 'expands with a closing parenthesis right of the cursor' '()'$'\x02''gs ' '(git status )' 12
 t_type ';true'$'\x01''gs'$'\r'
 t_expect 'enter expands with a separator right of the cursor' 'git status;true'
