@@ -103,6 +103,17 @@ abx suggest "$HISTFILE" --commands  # print one abx add line per suggestion
 <details>
 <summary>How suggestions are picked</summary>
 
+```console
+$ abx suggest "$HISTFILE"
+key    uses  saved  expansion
+gcm     412   3708  git commit -m
+dcud    198   2970  docker compose up -d
+kgp     150   1800  kubectl get pods
+
+from 18234 commands in /home/me/.zsh_history; saved counts characters
+add one with abx add gcm 'git commit -m', or list them with --commands
+```
+
 It counts whole commands and their leading words, so `git commit -m` surfaces even though no two
 messages match. A prefix stops before the first quoted, glob or expansion word, and before
 `|`, `;` and other syntax. Each key is the initials of the expansion. When those are already a key
