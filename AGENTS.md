@@ -206,10 +206,13 @@ replaces an earlier one. With `dry_run: true`, nothing was written.
 {"history": "/home/me/.zsh_history", "entries": 18234, "suggestions": [{"key": "gcm", "expand": "git commit -m", "count": 412, "saved": 3708}]}
 ```
 
-`entries` counts history commands after multi-line entries are joined. `count` is how many start
-with `expand`, and `saved` is `count × (length of expand − length of key − 1)`, in characters.
+`entries` counts history commands after multi-line entries are joined; entries that are not UTF-8
+are left out. `expand` is the raw form (`%%` for a literal `%`). `count` is how many entries start
+with the expansion's text, and `saved` is `count × (length of that text − length of key − 1)`, in
+characters.
 Suggestions are sorted by `saved`, then by `expand`, and cut to `--limit`. `--commands` changes
-human output only. `key` is free in both scopes, not a zsh builtin and not a program on `PATH`.
+human output only. `key` is free in both scopes, not a zsh builtin, not a program on `PATH` and not
+a word the history runs as a command. `--limit` is at least 1.
 
 ### `check`
 

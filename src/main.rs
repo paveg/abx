@@ -101,8 +101,9 @@ enum Cmd {
         /// The history file; $HISTFILE when exported, else ${ZDOTDIR:-$HOME}/.zsh_history
         file: Option<PathBuf>,
         /// Show at most N suggestions
-        #[arg(long, value_name = "N", default_value_t = 20)]
-        limit: usize,
+        #[arg(long, value_name = "N", default_value_t = 20,
+            value_parser = clap::value_parser!(u64).range(1..))]
+        limit: u64,
         /// Leave out commands used fewer than N times
         #[arg(long, value_name = "N", default_value_t = 3)]
         min_count: usize,
@@ -470,7 +471,7 @@ struct SuggestionJson {
 
 fn suggest(
     file: Option<PathBuf>,
-    limit: usize,
+    limit: u64,
     min_count: usize,
     commands: bool,
     json: bool,
@@ -484,7 +485,7 @@ fn suggest(
         std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     let mut found =
         suggest::suggest(&entries, &config.abbrs, min_count, |k| find_executable(&path_dirs, k).is_some());
-    found.truncate(limit);
+    found.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
     let rows: Vec<SuggestionJson> = found
         .iter()
         .map(|s| SuggestionJson {

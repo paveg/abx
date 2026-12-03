@@ -180,17 +180,21 @@ characters an abbreviation would save:
 
 ```console
 $ abx suggest "$HISTFILE"
-key    uses   saved  expansion
-gcm     412    3708  git commit -m
-dcud    198    2970  docker compose up -d
-kgp     150    1950  kubectl get pods
+key    uses  saved  expansion
+gcm     412   3708  git commit -m
+dcud    198   2970  docker compose up -d
+kgp     150   1800  kubectl get pods
+
+from 18234 commands in /home/me/.zsh_history; saved counts characters
+add one with abx add gcm 'git commit -m', or list them with --commands
 ```
 
 It counts whole commands and their leading words, so `git commit -m` surfaces even though no two
 messages match. A prefix stops before the first quoted, glob or expansion word, and before
 `|`, `;` and other syntax. Each key is the initials of the expansion. When those are already a key
-in your config, a zsh builtin or a program on `PATH`, abx appends a digit. Expansions already in
-your config are left out. `--commands` prints one `abx add` line per suggestion to copy, `--limit
+in your config, a zsh builtin, a program on `PATH` or a word your history runs as a command (an
+alias or a function), abx appends a digit. Expansions already in your config are left out, as are
+the words before the `%` of one with a cursor marker. `--commands` prints one `abx add` line per suggestion to copy, `--limit
 N` shows more or fewer (20 by default), and `--min-count N` drops commands used fewer than N times
 (3 by default).
 

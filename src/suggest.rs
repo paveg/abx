@@ -34,6 +34,18 @@ const SHELL_WORDS: &[&str] = &[
     "cd",
     "chdir",
     "command",
+    "compadd",
+    "comparguments",
+    "compcall",
+    "compctl",
+    "compdescribe",
+    "compfiles",
+    "compgroups",
+    "compquote",
+    "compset",
+    "comptags",
+    "comptry",
+    "compvalues",
     "continue",
     "coproc",
     "declare",
@@ -43,6 +55,8 @@ const SHELL_WORDS: &[&str] = &[
     "do",
     "done",
     "echo",
+    "echotc",
+    "echoti",
     "elif",
     "else",
     "emulate",
@@ -61,6 +75,8 @@ const SHELL_WORDS: &[&str] = &[
     "for",
     "foreach",
     "function",
+    "functions",
+    "getln",
     "getopts",
     "hash",
     "history",
@@ -73,15 +89,19 @@ const SHELL_WORDS: &[&str] = &[
     "local",
     "log",
     "logout",
+    "nocorrect",
     "noglob",
     "popd",
     "print",
     "printf",
+    "private",
     "pushd",
+    "pushln",
     "pwd",
     "r",
     "read",
     "readonly",
+    "rehash",
     "repeat",
     "return",
     "sched",
@@ -97,6 +117,7 @@ const SHELL_WORDS: &[&str] = &[
     "times",
     "trap",
     "true",
+    "ttyctl",
     "type",
     "typeset",
     "ulimit",
@@ -114,8 +135,12 @@ const SHELL_WORDS: &[&str] = &[
     "where",
     "which",
     "while",
+    "zcompile",
+    "zformat",
     "zle",
     "zmodload",
+    "zparseopts",
+    "zregexparse",
     "zstyle",
 ];
 
@@ -132,32 +157,43 @@ pub struct Suggestion {
 
 /// The commands in a zsh history file, oldest first. Reads plain and `EXTENDED_HISTORY` lines
 /// (`: <start>:<elapsed>;<command>`), joins lines that end in `\`, as zsh writes a newline inside
-/// a command, and undoes zsh's metafication so that non-ASCII commands come out intact.
+/// a command, and undoes zsh's metafication so that non-ASCII commands come out intact. Like zsh,
+/// it splits lines before it unmetafies them, so a stray Meta byte cannot swallow a newline.
 pub fn parse_history(bytes: &[u8]) -> Vec<String> {
-    let text = String::from_utf8_lossy(&unmetafy(bytes)).into_owned();
     let mut entries = Vec::new();
-    let mut pending: Option<String> = None;
-    for line in text.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
+    let mut pending: Option<Vec<u8>> = None;
+    for line in bytes.split(|&b| b == b'\n') {
+        let line = unmetafy(line.strip_suffix(b"\r").unwrap_or(line));
         let mut entry = match pending.take() {
             Some(mut prev) => {
-                prev.push('\n');
-                prev.push_str(line);
+                prev.push(b'\n');
+                prev.extend_from_slice(&line);
                 prev
             }
-            None => strip_extended(line).to_owned(),
+            None => strip_extended(&line).to_vec(),
         };
-        if entry.ends_with('\\') {
+        if entry.last() == Some(&b'\\') {
             entry.pop();
             pending = Some(entry);
-        } else if !entry.trim().is_empty() {
-            entries.push(entry);
+        } else {
+            push_entry(&mut entries, entry);
         }
     }
-    if let Some(entry) = pending.filter(|e| !e.trim().is_empty()) {
-        entries.push(entry);
+    if let Some(entry) = pending {
+        push_entry(&mut entries, entry);
     }
     entries
+}
+
+/// Keep `entry` unless it is blank or not UTF-8. zsh saves bytes in another encoding as they are,
+/// and decoding them lossily would merge different commands under U+FFFD and suggest text that
+/// nobody typed.
+fn push_entry(entries: &mut Vec<String>, entry: Vec<u8>) {
+    if let Ok(entry) = String::from_utf8(entry)
+        && !entry.trim().is_empty()
+    {
+        entries.push(entry);
+    }
 }
 
 fn unmetafy(bytes: &[u8]) -> Vec<u8> {
@@ -165,9 +201,8 @@ fn unmetafy(bytes: &[u8]) -> Vec<u8> {
     let mut it = bytes.iter();
     while let Some(&b) = it.next() {
         if b == META {
-            if let Some(&next) = it.next() {
-                out.push(next ^ 32);
-            }
+            // A Meta that ends the line is a raw byte, as zsh's own unmetafy leaves it.
+            out.push(it.next().map_or(META, |&next| next ^ 32));
         } else {
             out.push(b);
         }
@@ -176,23 +211,32 @@ fn unmetafy(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// `line` without an `EXTENDED_HISTORY` header, `: 1700000000:0;`.
-fn strip_extended(line: &str) -> &str {
-    let Some(rest) = line.strip_prefix(": ") else { return line };
-    let digits = |s: &str| s.find(|c: char| !c.is_ascii_digit()).filter(|&n| n > 0);
-    let Some(n) = digits(rest) else { return line };
-    let Some(rest) = rest[n..].strip_prefix(':') else { return line };
-    let Some(n) = digits(rest) else { return line };
-    rest[n..].strip_prefix(';').unwrap_or(line)
+fn strip_extended(line: &[u8]) -> &[u8] {
+    let Some(rest) = line.strip_prefix(b": ") else { return line };
+    let Some(rest) = after_number(rest).and_then(|r| r.strip_prefix(b":")) else { return line };
+    after_number(rest).and_then(|r| r.strip_prefix(b";")).unwrap_or(line)
+}
+
+/// `s` after the decimal number it starts with. The number may be negative: zsh writes the elapsed
+/// time as end minus start, which is below zero when the clock steps back during a command.
+fn after_number(s: &[u8]) -> Option<&[u8]> {
+    let s = s.strip_prefix(b"-").unwrap_or(s);
+    let n = s.iter().position(|b| !b.is_ascii_digit()).filter(|&n| n > 0)?;
+    Some(&s[n..])
 }
 
 /// The literal words a history entry starts with: its first line, split on blanks, up to the
-/// first word that varies between uses or is shell syntax. None when it starts with an
-/// assignment.
+/// first word that varies between uses, is shell syntax or holds a control character, which
+/// would reach the terminal raw. None when it starts with an assignment.
 fn literal_words(entry: &str) -> Vec<&str> {
     let first = entry.split('\n').next().unwrap_or_default();
     let mut words = Vec::new();
     for w in first.split([' ', '\t']).filter(|w| !w.is_empty()) {
-        if w.contains(STOP) || (words.is_empty() && w.contains('=')) || words.len() == MAX_WORDS {
+        if w.contains(STOP)
+            || w.contains(char::is_control)
+            || (words.is_empty() && w.contains('='))
+            || words.len() == MAX_WORDS
+        {
             break;
         }
         words.push(w);
@@ -231,7 +275,8 @@ fn initials(expansion: &str) -> String {
 }
 
 /// Rank the candidates in `entries`. `abbrs` is the current config: a candidate it already
-/// expands to is left out, and no proposed key reuses one of its keys. `on_path` says whether a
+/// expands to is left out, and no proposed key reuses one of its keys. No key is a word the
+/// history runs as a command, as an alias or a function would be. `on_path` says whether a
 /// key would hide a command.
 pub fn suggest(
     entries: &[String],
@@ -248,13 +293,24 @@ pub fn suggest(
             *c = (*c).max(count);
         }
     }
-    let existing: HashSet<&str> = abbrs.iter().map(|(_, _, e)| e.text()).collect();
+    // An expansion with a cursor marker, such as `git commit -m "%"`, covers the commands that
+    // start with its literal words before the marker, `git commit -m`.
+    let existing: HashSet<String> = abbrs
+        .iter()
+        .flat_map(|(_, _, e)| {
+            let before = e.has_cursor().then(|| literal_words(e.split().0).join(" "));
+            std::iter::once(e.text().to_owned()).chain(before)
+        })
+        .collect();
+    // A first word the user runs is an alias, function or command; a key must not hide it.
+    let typed: HashSet<&str> =
+        entries.iter().filter_map(|e| e.split([' ', '\t', '\n']).find(|w| !w.is_empty())).collect();
     let mut candidates: Vec<(&str, usize, String)> = counts
         .iter()
         .filter(|&(text, &count)| {
             count >= min_count.max(1)
                 && longest_child.get(text.as_str()) != Some(&count)
-                && !existing.contains(text.as_str())
+                && !existing.contains(text)
         })
         .map(|(text, &count)| (text.as_str(), count, initials(text)))
         .filter(|(text, _, key)| !key.is_empty() && saved_per_use(text, key) >= MIN_SAVED_PER_USE)
@@ -268,7 +324,8 @@ pub fn suggest(
     let mut taken: HashSet<String> = abbrs.iter().map(|(_, k, _)| k.to_string()).collect();
     let mut out = Vec::new();
     for (text, count, base) in candidates {
-        let free = |k: &str| !taken.contains(k) && !SHELL_WORDS.contains(&k) && !on_path(k);
+        let free =
+            |k: &str| !taken.contains(k) && !SHELL_WORDS.contains(&k) && !typed.contains(k) && !on_path(k);
         let Some(key) = std::iter::once(base.clone())
             .chain((2..=9).map(|n| format!("{base}{n}")))
             .find(|k| free(k) && saved_per_use(text, k) >= MIN_SAVED_PER_USE)
@@ -414,5 +471,50 @@ mod tests {
         let s = suggest(&entries(&["date +%Y-%m"; 3]), &AbbrSet::default(), 3, |_| false);
         assert_eq!(s[0].expansion.to_raw(), "date +%%Y-%%m");
         assert!(!s[0].expansion.has_cursor());
+    }
+
+    #[test]
+    fn a_stray_meta_byte_does_not_join_lines() {
+        // Raw UTF-8 "ă" is C4 83; zsh splits lines before it unmetafies, so the newline stays.
+        let h = "echo ă\nmake test\n".as_bytes();
+        assert_eq!(parse_history(h), ["echo ă", "make test"]);
+    }
+
+    #[test]
+    fn parses_a_negative_elapsed_time() {
+        assert_eq!(parse_history(b": 1700000000:-3;terraform plan\n"), ["terraform plan"]);
+    }
+
+    #[test]
+    fn leaves_out_entries_that_are_not_utf8() {
+        assert_eq!(parse_history(b"cat caf\xe9.txt\ncat caf\xe8.txt\nls\n"), ["ls"]);
+    }
+
+    #[test]
+    fn a_control_character_ends_the_prefix() {
+        assert_eq!(literal_words("echo hi x\x1bc"), ["echo", "hi"]);
+    }
+
+    #[test]
+    fn skips_rarer_zsh_builtins_as_keys() {
+        let s = suggest(&entries(&["rsync -e host -a src host2"; 3]), &AbbrSet::default(), 3, |_| false);
+        assert_eq!(keys(&s), [("rehash2", "rsync -e host -a src host2", 3)]);
+    }
+
+    #[test]
+    fn an_expansion_with_a_cursor_covers_its_literal_words() {
+        let mut abbrs = AbbrSet::default();
+        let e = Expansion::parse("git commit -m \"%\"").unwrap();
+        abbrs.insert(Scope::Command, Key::parse("gcm").unwrap(), e);
+        let s = suggest(&entries(&["git commit -m \"fix\""; 5]), &abbrs, 3, |_| false);
+        assert!(s.is_empty(), "{s:?}");
+    }
+
+    #[test]
+    fn a_key_does_not_hide_a_command_the_history_runs() {
+        let mut lines = vec!["gcm"; 3];
+        lines.extend(["git commit -m \"wip\""; 5]);
+        let s = suggest(&entries(&lines), &AbbrSet::default(), 3, |_| false);
+        assert_eq!(keys(&s), [("gcm2", "git commit -m", 5)]);
     }
 }
