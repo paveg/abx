@@ -49,10 +49,11 @@ abx add gs 'git status'    # add your first abbreviation
 Type `gs` and press Space. Every open shell picks up a change at its next prompt, so there is
 nothing to reload.
 
-`abx setup --write` adds the loader to `${ZDOTDIR:-$HOME}/.zshrc` between `# >>> abx >>>` and
-`# <<< abx <<<`. Without `--write`, it prints the block for you to add. abx should load after your
-key bindings and frameworks such as oh-my-zsh, and before zsh-syntax-highlighting; `abx doctor`
-warns when it does not. If an abbreviation does not expand, run `abx doctor`.
+`abx setup --write` creates `~/.config/abx/config.toml` with commented examples and adds the
+loader to `${ZDOTDIR:-$HOME}/.zshrc` between `# >>> abx >>>` and `# <<< abx <<<`. Without
+`--write`, it prints the block for you to add. A second run changes nothing. abx should load
+after your key bindings and frameworks such as oh-my-zsh, and before zsh-syntax-highlighting;
+`abx doctor` warns when it does not. If an abbreviation does not expand, run `abx doctor`.
 
 ## Features
 
@@ -102,6 +103,7 @@ abx suggest "$HISTFILE" --commands  # print one abx add line per suggestion
 <details>
 <summary>How suggestions are picked</summary>
 
+It counts whole commands and their leading words, so `git commit -m` surfaces even though no two
 messages match. A prefix stops before the first quoted, glob or expansion word, and before
 `|`, `;` and other syntax. Each key is the initials of the expansion. When those are already a key
 in your config, a zsh builtin, a program on `PATH` or a word your history runs as a command (an

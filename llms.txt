@@ -1,6 +1,6 @@
 # abx
 
-> abx is a fish-style abbreviation expander for zsh, written in Rust and MIT licensed. Type an abbreviation such as `gs`, press Space, and the line becomes `git status` before it runs, so shell history keeps the full command. It is a drop-in replacement for zsh-abbr, whose license does not allow commercial use.
+> abx is a fish-style abbreviation expander for zsh, written in Rust and MIT licensed. Type an abbreviation such as `gs`, press Space, and the line becomes `git status` before it runs, so shell history keeps the full command. It replaces zsh-abbr, whose license does not allow commercial use, and imports zsh-abbr user abbreviations and shell aliases.
 
 abx compiles the abbreviations in `~/.config/abx/config.toml` into a cached zsh script, so a keypress runs only zsh builtins and starts no process (20 to 68 µs per trigger key, +0.8 ms shell startup). Install with `brew install paveg/tap/abx`, `nix profile add github:paveg/abx` or `cargo install --git https://github.com/paveg/abx`, then run `abx setup --write` and `abx add gs 'git status'`.
 
