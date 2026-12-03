@@ -319,13 +319,14 @@ fn run(cmd: Cmd, json: bool, p: Paint) -> Result<ExitCode, Error> {
             let abbrs = if config.dirs.is_empty() {
                 config.abbrs.clone()
             } else {
+                // As zsh's `cd DIR` would set `$PWD`: relative to the logical current directory,
+                // `..` taken off the text, not through symlinks.
                 let pwd = match dir {
-                    Some(d) => {
-                        std::path::absolute(&d).map_err(|source| Error::Io { path: d.into(), source })?
-                    }
-                    None => logical_pwd()?,
+                    Some(d) if d.starts_with('/') => d,
+                    Some(d) => format!("{}/{d}", logical_pwd()?.to_string_lossy()),
+                    None => logical_pwd()?.to_string_lossy().into_owned(),
                 };
-                abbr::layered(&config.abbrs, &config.dirs, &pwd.to_string_lossy())
+                abbr::layered(&config.abbrs, &config.dirs, &abbr::logical(&pwd))
             };
             let (report, human) = match line::expand(&abbrs, &line) {
                 Outcome::Expanded { scope, key, line: expanded, cursor } => {
@@ -380,13 +381,16 @@ fn run(cmd: Cmd, json: bool, p: Paint) -> Result<ExitCode, Error> {
 }
 
 /// The current directory as the shell spells it: `$PWD` when it names this directory, through
-/// symlinks included, else the resolved path.
+/// symlinks included, or when the directory was removed and has no path left; else the resolved
+/// path.
 fn logical_pwd() -> Result<PathBuf, Error> {
-    let cwd = std::env::current_dir().map_err(|source| Error::Io { path: PathBuf::from("."), source })?;
-    let pwd = std::env::var_os("PWD")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute() && std::fs::canonicalize(p).ok() == std::fs::canonicalize(&cwd).ok());
-    Ok(pwd.unwrap_or(cwd))
+    let pwd = std::env::var_os("PWD").map(PathBuf::from).filter(|p| p.is_absolute());
+    let cwd = match std::env::current_dir() {
+        Ok(cwd) => cwd,
+        Err(source) => return pwd.ok_or(Error::Io { path: PathBuf::from("."), source }),
+    };
+    let same = |p: &PathBuf| std::fs::canonicalize(p).ok() == std::fs::canonicalize(&cwd).ok();
+    Ok(pwd.filter(same).unwrap_or(cwd))
 }
 
 /// `abx ls` for people: a section per scope, keys in one column, the cursor marker colored.
@@ -591,7 +595,25 @@ fn check(config: &Config) -> Vec<WarningJson> {
                     dir: dir.map(str::to_owned),
                 });
             }
-            if set.scope(Scope::Global).contains_key(key) {
+            // In a directory, the global keys from outside any dir apply too.
+            let base_global = dir.is_some() && config.abbrs.scope(Scope::Global).contains_key(key);
+            if set.scope(Scope::Global).contains_key(key) || base_global {
+                warnings.push(WarningJson {
+                    code: "duplicate_across_scopes",
+                    key: key.to_string(),
+                    scope: Scope::Global,
+                    message: format!(
+                        "{key} is defined in both scopes{within}; the command one wins in command position"
+                    ),
+                    path: None,
+                    dir: dir.map(str::to_owned),
+                });
+            }
+        }
+        // A global key in a directory meets the command key of the same name from outside any dir.
+        let base = config.abbrs.scope(Scope::Command);
+        for key in set.scope(Scope::Global).keys() {
+            if dir.is_some() && base.contains_key(key) && !set.scope(Scope::Command).contains_key(key) {
                 warnings.push(WarningJson {
                     code: "duplicate_across_scopes",
                     key: key.to_string(),

@@ -316,7 +316,8 @@ impl Dir {
         let full = match raw.strip_prefix('~') {
             Some(rest) if rest.is_empty() || rest.starts_with('/') => {
                 let home = home.filter(|h| h.starts_with('/')).ok_or(DirError::NoHome)?;
-                format!("{home}{rest}")
+                // `..` in `$HOME` is not the config's: resolve it as `cd ~` would.
+                format!("{}{rest}", logical(home))
             }
             Some(_) => return Err(DirError::OtherUser),
             None if raw.starts_with('/') => raw.to_owned(),
@@ -352,6 +353,22 @@ impl Dir {
         let base = self.path.trim_end_matches('/');
         pwd.strip_prefix(base).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     }
+}
+
+/// `path`, absolute, as zsh's `cd` spells it in `$PWD`: no `.`, no empty component, and each `..`
+/// removing the component before it, without following symlinks.
+pub fn logical(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    if parts.is_empty() { "/".to_owned() } else { parts.iter().map(|p| format!("/{p}")).collect() }
 }
 
 /// The abbreviations that apply in `pwd`: `base`, then each directory that contains `pwd`, from
@@ -394,6 +411,13 @@ mod tests {
         assert_eq!(Dir::parse("~/x", None), Err(DirError::NoHome));
         assert_eq!(Dir::parse("~/x", Some("rel")), Err(DirError::NoHome));
         assert_eq!(Dir::parse("~/x", home).unwrap().raw(), "~/x");
+        assert_eq!(Dir::parse("~", Some("/home/x/../me")).unwrap().path(), "/home/me");
+    }
+
+    #[test]
+    fn logical_resolves_dots_like_cd() {
+        assert_eq!(logical("//tmp/./a/b/../c/"), "/tmp/a/c");
+        assert_eq!(logical("/a/../.."), "/");
     }
 
     #[test]

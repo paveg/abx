@@ -745,10 +745,14 @@ t_zsh 'r() { print -rn -- "[${_abx_cmd_r[gs]-none}] " }
   [[ $functions[_abx_chdir] != *\$\(* ]] && print -rn -- "nofork "'
 t_sync 'the innermost dir wins and its right side replaces the one outside' \
   '0:git status  [] 0:git switch [none] 0:git stash  [] 0:git status  [] 0:git switch [none] nofork '
+t_zsh 'q() { local f; for f in $precmd_functions; do $f; done; p }
+  cd shop/app; q; cd -q ~/shopping; q; pushd -q ~/shop; q'
+t_sync 'cd -q and pushd -q, which skip chpwd, switch the tables at the next prompt' \
+  '0:git switch 0:git status  0:git switch '
 t_zsh 'cd shop; print -r -- $'\''[[abbr]]\nkey = "gs"\nexpand = "git show"'\'' >| ~/.config/abx/config.toml
-  p; print -rn -- "${chpwd_functions[(Ie)_abx_chdir]} ${+functions[_abx_chdir]} "; cd ~; p'
+  p; print -rn -- "${chpwd_functions[(Ie)_abx_chdir]} ${precmd_functions[(Ie)_abx_chdir]} ${+functions[_abx_chdir]} "; cd ~; p'
 t_sync 'a config without dirs takes effect in the directory and removes the chpwd hook' \
-  '1:git show 0 0 1:git show '
+  '1:git show 0 0 0 1:git show '
 
 print -r -- "1..$total"
 exit $(( fails > 0 ))

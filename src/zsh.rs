@@ -644,10 +644,14 @@ fn dir_tables(out: &mut String, base: &AbbrSet, dirs: &Dirs) {
 }
 
 /// Picks the tables for `$PWD`: the innermost directory in `_abx_dirs` that holds it, or table 0.
-/// Runs when the script is sourced and on every `cd`, and copies only when the choice changes.
+/// Runs when the script is sourced, on every `cd`, and at each prompt for a `cd -q` or `pushd -q`,
+/// which skip chpwd; it returns at once while `$PWD` is unchanged, and copies only when the choice
+/// changes.
 /// The keystroke path reads `_abx_cmd` and the other active tables as before.
 const CHDIR: &str = r##"  _abx_chdir() {
     emulate -L zsh
+    [[ $PWD == $_abx_dpwd ]] && return 0
+    typeset -g _abx_dpwd=$PWD
     local d n
     integer i j
     for (( j = $#_abx_dirs; j; j-- )); do
@@ -662,13 +666,16 @@ const CHDIR: &str = r##"  _abx_chdir() {
     done
   }
   typeset -gi _abx_dir=-1
+  typeset -g _abx_dpwd=
   _abx_chdir
   (( ${chpwd_functions[(Ie)_abx_chdir]} )) || chpwd_functions+=(_abx_chdir)
+  (( ${precmd_functions[(Ie)_abx_chdir]} )) || precmd_functions+=(_abx_chdir)
 "##;
 
 /// Without `dir` entries: remove the hook a reload left from a config that had them.
 const NO_DIRS: &str = r##"  if (( ${+functions[_abx_chdir]} )); then
     chpwd_functions=(${chpwd_functions:#_abx_chdir})
+    precmd_functions=(${precmd_functions:#_abx_chdir})
     unfunction _abx_chdir
   fi
 "##;
@@ -933,6 +940,8 @@ mod tests {
         assert_eq!(keys("_abx_glo_r_1"), ["*"]);
         assert!(s.contains("  typeset -ga _abx_dirs=(\n    '/src/shop'\n  )\n"), "{s}");
         assert!(s.contains("chpwd_functions+=(_abx_chdir)"));
+        // `cd -q` skips chpwd, so the prompt checks `$PWD` too.
+        assert!(s.contains("precmd_functions+=(_abx_chdir)"));
         assert!(!script(&sample(), &Dirs::new(), &Options::default(), None).contains("chpwd_functions+="));
     }
 

@@ -182,7 +182,8 @@ effect on JSON. `abx --json` with no command is a usage error.
 ```
 
 Command scope first, then global, each sorted by key in byte order. Entries with a `dir` follow,
-by directory path, each with `"dir"` as the config wrote it.
+by directory path, each with `"dir"` as the config wrote it for that directory (when entries spell
+one directory differently, the first spelling).
 
 ### `add`, `rm`, `import zsh-abbr`, `import aliases`
 

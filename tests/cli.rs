@@ -260,9 +260,37 @@ fn abbreviations_with_a_dir_list_expand_and_check_per_directory() {
             "message": "t is defined in both scopes in ~/shop; the command one wins in command position"}])
     );
 
+    // `--dir` is read as zsh's `cd` would set `$PWD`: `..` off the text, relative to `$PWD`.
+    let shopping = env.dir.path().join("shopping");
+    fs::create_dir_all(&shopping).unwrap();
+    let via = |d: &Path| format!("{}/../shop", d.display());
+    assert_eq!(env.json(&["expand", "t", "--dir", &via(&shopping)], 0)["line"], "bin/rails test");
+    assert_eq!(
+        env.json(&["expand", "t", "--dir", &format!("{shop_arg}/../shopping")], 0)["line"],
+        "make test"
+    );
+    let out =
+        env.cmd(&["--json", "expand", "t", "--dir", "app"]).current_dir(&shop).env("PWD", &shop).output();
+    assert_eq!(serde_json::from_slice::<Value>(&out.unwrap().stdout).unwrap()["line"], "bin/rails test");
+
     // Edits change the entry without a dir.
     env.json(&["rm", "t"], 0);
     assert_eq!(env.json(&["ls"], 0)["abbreviations"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn check_warns_when_a_dir_entry_meets_the_other_scope_outside_any_dir() {
+    let env = Env::new();
+    env.write_config(
+        "[[abbr]]\nkey = \"t\"\nexpand = \"make test\"\n\n\
+         [[abbr]]\nkey = \"t\"\nexpand = \"| tee\"\nglobal = true\ndir = \"/srv\"\n",
+    );
+    let r = env.json(&["check"], 0);
+    assert_eq!(
+        r["warnings"],
+        json!([{"code": "duplicate_across_scopes", "key": "t", "scope": "global", "dir": "/srv",
+            "message": "t is defined in both scopes in /srv; the command one wins in command position"}])
+    );
 }
 
 #[test]
