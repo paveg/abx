@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>abx: fish-style abbreviations for zsh</title>
+<meta name="description" content="abx expands abbreviations as you type in zsh: gs becomes git status before it runs. A fast, MIT-licensed zsh-abbr replacement written in Rust, with history suggestions and per-project abbreviations.">
+<link rel="canonical" href="https://paveg.github.io/abx/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="abx: fish-style abbreviations for zsh">
+<meta property="og:description" content="Type gs, press Space, get git status. Fast, MIT-licensed, written in Rust.">
+<meta property="og:url" content="https://paveg.github.io/abx/">
+<meta property="og:image" content="https://paveg.github.io/abx/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#1e1e2e">
+<link rel="alternate" type="text/plain" title="llms.txt" href="llms.txt">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231e1e2e'/%3E%3Ctext x='5' y='22' font-family='monospace' font-size='16' font-weight='700' fill='%23cba6f7'%3E%E2%9D%AF%3C/text%3E%3Ctext x='15' y='22' font-family='monospace' font-size='16' font-weight='700' fill='%23a6e3a1'%3E_%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;800&family=Inter:wght@400;500;700&display=swap" rel="stylesheet">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "abx",
+  "description": "Fish-style abbreviation expansion for zsh, compiled to a fork-free zsh script.",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Linux, macOS",
+  "license": "https://opensource.org/licenses/MIT",
+  "codeRepository": "https://github.com/paveg/abx",
+  "programmingLanguage": "Rust",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
+<style>
+:root {
+  --bg: #11111b; --surface: #1e1e2e; --surface2: #313244; --line: #45475a;
+  --text: #cdd6f4; --muted: #a6adc8; --dim: #7f849c;
+  --mauve: #cba6f7; --green: #a6e3a1; --blue: #89b4fa; --peach: #fab387;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --max: 1080px;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.65 var(--sans); -webkit-font-smoothing: antialiased; }
+a { color: var(--blue); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre, kbd { font-family: var(--mono); }
+code { font-size: .9em; background: var(--surface2); padding: .1em .4em; border-radius: 5px; }
+.wrap { max-width: var(--max); margin: 0 auto; padding: 0 16px; }
+
+header.top { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 85%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--surface2); }
+header.top .wrap { display: flex; align-items: center; justify-content: space-between; height: 56px; }
+.brand { font: 800 20px var(--mono); color: var(--text); letter-spacing: -.02em; }
+.brand span { color: var(--mauve); }
+nav a { color: var(--muted); margin-left: 22px; font-size: 15px; }
+nav a:hover { color: var(--text); text-decoration: none; }
+
+.hero { padding: 72px 0 40px; text-align: center; position: relative; overflow: hidden; }
+.hero::before { content: ""; position: absolute; inset: -40% -10% auto; height: 520px; background: radial-gradient(closest-side, rgba(203,166,247,.18), transparent); pointer-events: none; }
+.eyebrow { display: inline-block; font: 600 13px var(--mono); color: var(--green); border: 1px solid rgba(166,227,161,.35); padding: 4px 12px; border-radius: 99px; margin-bottom: 22px; }
+h1 { font: 800 clamp(36px, 6.4vw, 68px)/1.05 var(--sans); letter-spacing: -.035em; margin: 0 0 18px; }
+h1 .typed { font-family: var(--mono); color: var(--mauve); font-weight: 600; }
+h1 .out { font-family: var(--mono); color: var(--green); font-weight: 600; }
+.lede { max-width: 640px; margin: 0 auto 32px; color: var(--muted); font-size: 19px; }
+
+.install { max-width: 620px; margin: 0 auto; text-align: left; }
+.tabs { display: flex; gap: 4px; }
+.tabs button { font: 600 13px var(--mono); color: var(--dim); background: transparent; border: 1px solid transparent; border-bottom: none; padding: 8px 14px; border-radius: 8px 8px 0 0; cursor: pointer; }
+.tabs button[aria-selected="true"] { color: var(--text); background: var(--surface); border-color: var(--surface2); }
+.cmd { display: flex; align-items: center; gap: 12px; background: var(--surface); border: 1px solid var(--surface2); border-radius: 0 10px 10px 10px; padding: 14px 16px; }
+.cmd pre { margin: 0; flex: 1; overflow-x: auto; font-size: 15px; }
+.cmd pre::before { content: "$ "; color: var(--dim); }
+.copy { flex: none; font: 600 12px var(--mono); color: var(--muted); background: var(--surface2); border: 0; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+.copy:hover { color: var(--text); }
+.cta { margin-top: 18px; font-size: 15px; color: var(--dim); text-align: center; }
+
+.term { margin: 48px auto 0; max-width: 920px; border-radius: 14px; overflow: hidden; border: 1px solid var(--surface2); box-shadow: 0 30px 80px rgba(0,0,0,.55); background: var(--surface); }
+.term .bar { display: flex; gap: 7px; padding: 12px 14px; border-bottom: 1px solid var(--surface2); }
+.term .bar i { width: 11px; height: 11px; border-radius: 50%; background: var(--line); }
+.term .bar i:nth-child(1) { background: #f38ba8; } .term .bar i:nth-child(2) { background: #f9e2af; } .term .bar i:nth-child(3) { background: #a6e3a1; }
+.term img { display: block; width: 100%; height: auto; }
+
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--surface2); border: 1px solid var(--surface2); border-radius: 14px; overflow: hidden; margin: 64px 0; }
+.stats div { background: var(--bg); padding: 22px 18px; text-align: center; }
+.stats b { display: block; font: 800 26px var(--mono); color: var(--text); letter-spacing: -.02em; }
+.stats span { color: var(--dim); font-size: 14px; }
+
+section { padding: 40px 0; }
+h2 { font: 800 clamp(26px, 3.6vw, 38px)/1.15 var(--sans); letter-spacing: -.025em; margin: 0 0 14px; }
+.kicker { font: 600 13px var(--mono); color: var(--peach); text-transform: uppercase; letter-spacing: .08em; margin-bottom: 10px; }
+.feature { display: grid; grid-template-columns: 1fr 1.25fr; gap: 48px; align-items: center; padding: 48px 0; }
+.feature.flip { grid-template-columns: 1.25fr 1fr; }
+.feature.flip .copytext { order: 2; }
+.feature p { color: var(--muted); }
+.feature .term { margin: 0; }
+pre.code { background: var(--surface); border: 1px solid var(--surface2); border-radius: 10px; padding: 16px; overflow-x: auto; font-size: 14px; line-height: 1.6; }
+.k { color: var(--blue); } .s { color: var(--green); } .c { color: var(--dim); } .p { color: var(--mauve); }
+
+.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 24px; }
+.card { background: var(--surface); border: 1px solid var(--surface2); border-radius: 12px; padding: 22px; }
+.card h3 { margin: 0 0 8px; font-size: 17px; }
+.card p { margin: 0; color: var(--muted); font-size: 15px; }
+.card .ico { font: 700 15px var(--mono); color: var(--mauve); margin-bottom: 10px; display: block; }
+
+.keys { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0 0; }
+kbd { font-size: 13px; color: var(--text); background: var(--surface2); border: 1px solid var(--line); border-bottom-width: 3px; border-radius: 6px; padding: 3px 9px; }
+
+ol.steps { counter-reset: s; list-style: none; padding: 0; margin: 24px 0 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+ol.steps li { counter-increment: s; background: var(--surface); border: 1px solid var(--surface2); border-radius: 12px; padding: 20px; }
+ol.steps li::before { content: counter(s); display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--mauve); color: var(--bg); font: 800 14px var(--mono); margin-bottom: 12px; }
+ol.steps pre { margin: 8px 0 0; font-size: 14px; color: var(--green); white-space: pre-wrap; word-break: break-word; }
+ol.steps p { margin: 0; color: var(--muted); font-size: 15px; }
+
+.docs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: 24px; }
+.docs a { display: block; background: var(--surface); border: 1px solid var(--surface2); border-radius: 12px; padding: 18px; color: var(--text); }
+.docs a:hover { border-color: var(--mauve); text-decoration: none; }
+.docs a span { display: block; color: var(--dim); font-size: 14px; margin-top: 4px; }
+
+footer { border-top: 1px solid var(--surface2); margin-top: 56px; padding: 28px 0 48px; color: var(--dim); font-size: 14px; }
+footer .wrap { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+
+@media (max-width: 820px) {
+  .feature, .feature.flip { grid-template-columns: 1fr; gap: 24px; padding: 32px 0; }
+  .feature.flip .copytext { order: 0; }
+  .cards, ol.steps { grid-template-columns: 1fr; }
+  .stats { grid-template-columns: repeat(2, 1fr); }
+  .docs { grid-template-columns: 1fr 1fr; }
+  nav a.hide-sm { display: none; }
+  .hero { padding-top: 48px; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#"><span>❯</span> abx</a>
+    <nav>
+      <a class="hide-sm" href="#features">Features</a>
+      <a class="hide-sm" href="#start">Quick start</a>
+      <a href="#docs">Docs</a>
+      <a href="https://github.com/paveg/abx">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<div class="hero">
+  <div class="wrap">
+    <span class="eyebrow">zsh · Rust · MIT</span>
+    <h1>Type <span class="typed">gs</span>,<br>get <span class="out">git status</span>.</h1>
+    <p class="lede">abx expands abbreviations as you type in zsh, before the command runs, so your history keeps the full command. Nothing starts on a keypress.</p>
+
+    <div class="install">
+      <div class="tabs" role="tablist">
+        <button role="tab" aria-selected="true" data-cmd="brew install paveg/tap/abx">Homebrew</button>
+        <button role="tab" aria-selected="false" data-cmd="nix profile add github:paveg/abx">Nix</button>
+        <button role="tab" aria-selected="false" data-cmd="cargo install --git https://github.com/paveg/abx">Cargo</button>
+      </div>
+      <div class="cmd"><pre id="cmd">brew install paveg/tap/abx</pre><button class="copy" data-copy="cmd">Copy</button></div>
+    </div>
+    <p class="cta">Then <code>abx setup --write</code>. Coming from zsh-abbr? <a href="#migrate">Import in one command.</a></p>
+
+    <div class="term">
+      <div class="bar"><i></i><i></i><i></i></div>
+      <img src="demo.gif" width="1200" height="460" alt="Typing gs, gcm, dcu and G in zsh expands each into the full command">
+    </div>
+  </div>
+</div>
+
+<div class="wrap">
+  <div class="stats">
+    <div><b>20–68 µs</b><span>per trigger key</span></div>
+    <div><b>+0.8 ms</b><span>shell startup</span></div>
+    <div><b>0</b><span>processes per keypress</span></div>
+    <div><b>MIT</b><span>use it at work</span></div>
+  </div>
+
+  <section id="features">
+    <div class="feature">
+      <div class="copytext">
+        <div class="kicker">Expand as you type</div>
+        <h2>Short to type, full in history.</h2>
+        <p>A trigger key expands the word before the cursor. Command abbreviations expand only where a command goes; global ones expand anywhere. A <code>%</code> marks where the cursor lands.</p>
+        <div class="keys"><kbd>Space</kbd><kbd>;</kbd><kbd>|</kbd><kbd>&amp;</kbd><kbd>Enter</kbd></div>
+      </div>
+<pre class="code"><span class="c"># ~/.config/abx/config.toml</span>
+<span class="p">[[abbr]]</span>
+<span class="k">key</span> = <span class="s">"gs"</span>
+<span class="k">expand</span> = <span class="s">"git status"</span>
+
+<span class="p">[[abbr]]</span>
+<span class="k">key</span> = <span class="s">"gcm"</span>
+<span class="k">expand</span> = <span class="s">"git commit -m \"%\""</span>  <span class="c"># cursor lands at %</span>
+
+<span class="p">[[abbr]]</span>
+<span class="k">key</span> = <span class="s">"G"</span>
+<span class="k">expand</span> = <span class="s">"| grep"</span>
+<span class="k">global</span> = <span class="p">true</span>                   <span class="c"># expand anywhere</span></pre>
+    </div>
+
+    <div class="feature flip">
+      <div class="copytext">
+        <div class="kicker">abx suggest</div>
+        <h2>It finds your abbreviations for you.</h2>
+        <p><code>abx suggest</code> reads your zsh history, ranks the commands you type most by the characters an abbreviation would save, and proposes a key for each. It only reads; nothing changes until you run <code>abx add</code>.</p>
+      </div>
+      <div class="term">
+        <div class="bar"><i></i><i></i><i></i></div>
+        <img src="suggest.gif" width="1200" height="560" loading="lazy" alt="abx suggest ranks commands from history, then abx add saves one and it expands">
+      </div>
+    </div>
+
+    <div class="feature">
+      <div class="copytext">
+        <div class="kicker">Per-project</div>
+        <h2>One key, the right command in every repo.</h2>
+        <p>Give an abbreviation a <code>dir</code> and it applies only there. <code>t</code> can run <code>bin/rails test</code> in one project and <code>cargo nextest run</code> in another. Switching costs nothing per keystroke: abx picks the table when you <code>cd</code>.</p>
+      </div>
+      <div class="term">
+        <div class="bar"><i></i><i></i><i></i></div>
+        <img src="dir.gif" width="1200" height="400" loading="lazy" alt="The key t expands to make test, bin/rails test or cargo nextest run depending on the directory">
+      </div>
+    </div>
+
+    <div class="cards">
+      <div class="card"><span class="ico">abx doctor</span><h3>Tells you what is wrong</h3><p>Checks the config, cache, <code>.zshrc</code> and key bindings. Config errors point at the file and line, with a hint.</p></div>
+      <div class="card"><span class="ico">[options]</span><h3>Highlighting</h3><p>Underline a word that would expand, and color what just did. Off by default, and off adds no code.</p></div>
+      <div class="card"><span class="ico">--json</span><h3>Scriptable</h3><p>Every command prints one JSON document with <code>--json</code>. <code>abx schema</code> prints the config's JSON Schema.</p></div>
+      <div class="card"><span class="ico">home-manager</span><h3>Nix native</h3><p>A flake with an overlay and a home-manager module that checks your abbreviations at build time.</p></div>
+      <div class="card"><span class="ico">auto-reload</span><h3>No reload step</h3><p>Edit the config or upgrade abx, and every open shell picks it up at its next prompt.</p></div>
+      <div class="card"><span class="ico">plugins</span><h3>Fits your setup</h3><p>Load it from <code>.zshrc</code>, or with sheldon, zinit, antidote or oh-my-zsh.</p></div>
+    </div>
+  </section>
+
+  <section id="start">
+    <div class="kicker">Quick start</div>
+    <h2>Running in under a minute.</h2>
+    <ol class="steps">
+      <li><p>Create the config and load abx from <code>.zshrc</code>.</p><pre>abx setup --write</pre></li>
+      <li><p>Start a new shell.</p><pre>exec zsh</pre></li>
+      <li><p>Add an abbreviation, then type <code>gs</code> and press Space.</p><pre>abx add gs 'git status'</pre></li>
+    </ol>
+  </section>
+
+  <section id="migrate">
+    <div class="kicker">Migrate</div>
+    <h2>Coming from zsh-abbr?</h2>
+    <p style="color:var(--muted);max-width:720px">zsh-abbr does not allow commercial use. abx is written from scratch and MIT licensed. Preview the import, run it, then remove zsh-abbr from your <code>.zshrc</code>. Shell aliases import too.</p>
+<pre class="code">abx import zsh-abbr --dry-run ~/.config/zsh-abbr/user-abbreviations
+abx import zsh-abbr ~/.config/zsh-abbr/user-abbreviations
+alias -L | abx import aliases</pre>
+  </section>
+
+  <section id="docs">
+    <div class="kicker">Documentation</div>
+    <h2>Read more</h2>
+    <div class="docs">
+      <a href="https://github.com/paveg/abx#readme">README<span>Overview and CLI reference</span></a>
+      <a href="https://github.com/paveg/abx/blob/main/docs/install.md">Install<span>Homebrew, Nix, archives, plugins</span></a>
+      <a href="https://github.com/paveg/abx/blob/main/docs/configuration.md">Configuration<span>Scopes, dir, cursor, options</span></a>
+      <a href="https://github.com/paveg/abx/blob/main/docs/how-it-works.md">How it works<span>Design and limitations</span></a>
+    </div>
+  </section>
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>abx is MIT licensed. Made by <a href="https://github.com/paveg">paveg</a>.</span>
+    <span><a href="https://github.com/paveg/abx/releases">Releases</a> · <a href="llms.txt">llms.txt</a> · <a href="llms-full.txt">llms-full.txt</a></span>
+  </div>
+</footer>
+
+<script>
+(() => {
+  const cmd = document.getElementById("cmd");
+  const tabs = document.querySelectorAll(".tabs button");
+  tabs.forEach((tab) => tab.addEventListener("click", () => {
+    tabs.forEach((t) => t.setAttribute("aria-selected", String(t === tab)));
+    cmd.textContent = tab.dataset.cmd;
+  }));
+  document.querySelectorAll(".copy").forEach((btn) => btn.addEventListener("click", async () => {
+    const text = document.getElementById(btn.dataset.copy).textContent;
+    try { await navigator.clipboard.writeText(text); btn.textContent = "Copied"; }
+    catch { btn.textContent = "Select"; }
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  }));
+})();
+</script>
+</body>
+</html>

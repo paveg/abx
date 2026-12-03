@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://paveg.github.io/abx/sitemap.xml

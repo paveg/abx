@@ -11,7 +11,7 @@ Type `gs`, press Space, get `git status`. Your history keeps the full command.
 
 ![Typing gs, gcm, dcu and G in zsh expands each into the full command](docs/demo.gif)
 
-[Install](#install) · [Quick start](#quick-start) · [Features](#features) ·
+[Website](https://paveg.github.io/abx/) · [Install](#install) · [Quick start](#quick-start) · [Features](#features) ·
 [Migrate from zsh-abbr](#migrating-from-zsh-abbr) · [CLI](#cli-reference) · [Docs](#documentation)
 
 </div>
