@@ -1,7 +1,7 @@
 //! The config file: where it lives, how it parses into an [`AbbrSet`], and edits that keep the
 //! user's comments and formatting.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Write};
 use std::ops::Range;
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_spanned::Spanned;
 use toml_edit::{ArrayOfTables, DocumentMut, Item, RawString, Table, value};
 
-use crate::abbr::{AbbrSet, Expansion, Key, Scope};
+use crate::abbr::{AbbrSet, Dir, Expansion, Key, Scope};
 use crate::error::{Conflict, Error, Snippet};
 
 /// The config file format. `abx schema` prints the JSON Schema of this type.
@@ -109,6 +109,11 @@ struct RawAbbr {
     /// Expand anywhere on the line instead of only in command position.
     #[serde(default)]
     global: bool,
+    /// Expand only in this directory and the directories inside it: an absolute path, or one
+    /// that starts with ~/ for your home directory. In a directory that several entries for the
+    /// same key match, the innermost one wins, then the entry without dir.
+    #[schemars(with = "Option<String>")]
+    dir: Option<Spanned<String>>,
 }
 
 /// `$ABX_CONFIG`, else `$XDG_CONFIG_HOME/abx/config.toml`, else `~/.config/abx/config.toml`.
@@ -127,8 +132,25 @@ pub fn default_path() -> Result<PathBuf, Error> {
 /// Where the config file defines each key: the byte range of its `key` value.
 pub type Spans = HashMap<(Scope, Key), Range<usize>>;
 
-/// Parse config text. `path` only labels errors.
-pub fn parse(path: &Path, src: &str) -> Result<(AbbrSet, Options, Spans), Error> {
+/// Abbreviations limited to a directory, by directory.
+pub type Dirs = BTreeMap<Dir, AbbrSet>;
+
+/// What a config file holds.
+#[derive(Debug)]
+pub struct Parsed {
+    pub abbrs: AbbrSet,
+    pub dirs: Dirs,
+    pub options: Options,
+    pub spans: Spans,
+}
+
+/// Parse config text. `path` only labels errors. A `dir` that starts with `~` takes `$HOME`.
+pub fn parse(path: &Path, src: &str) -> Result<Parsed, Error> {
+    let home = std::env::var("HOME").ok();
+    parse_with_home(path, src, home.as_deref())
+}
+
+fn parse_with_home(path: &Path, src: &str, home: Option<&str>) -> Result<Parsed, Error> {
     let raw: RawConfig = toml_edit::de::from_str(src).map_err(|e| Error::ConfigSyntax {
         path: path.to_owned(),
         at: e.span().map(|span| Snippet::new(src, span)),
@@ -142,7 +164,9 @@ pub fn parse(path: &Path, src: &str) -> Result<(AbbrSet, Options, Spans), Error>
     };
     let line_of = |span: &Range<usize>| src[..span.start].matches('\n').count() + 1;
     let mut abbrs = AbbrSet::default();
+    let mut dirs = Dirs::new();
     let mut spans = Spans::new();
+    let mut dir_spans: HashMap<(Dir, Scope, Key), Range<usize>> = HashMap::new();
     for a in raw.abbr {
         let (raw_key, raw_expand) = (a.key.get_ref(), a.expand.get_ref());
         let key = Key::parse(raw_key)
@@ -150,10 +174,25 @@ pub fn parse(path: &Path, src: &str) -> Result<(AbbrSet, Options, Spans), Error>
         let expansion = Expansion::parse(raw_expand)
             .map_err(|e| invalid(a.expand.span(), format!("{key}: {e}"), e.hint(raw_expand)))?;
         let scope = Scope::from_global(a.global);
-        if let Some(first) = spans.insert((scope, key.clone()), a.key.span()) {
+        let dir = match &a.dir {
+            Some(d) => Some(
+                Dir::parse(d.get_ref(), home)
+                    .map_err(|e| invalid(d.span(), format!("{key}: {e}: {:?}", d.get_ref()), None))?,
+            ),
+            None => None,
+        };
+        let first = match &dir {
+            Some(d) => dir_spans.insert((d.clone(), scope, key.clone()), a.key.span()),
+            None => spans.insert((scope, key.clone()), a.key.span()),
+        };
+        if let Some(first) = first {
             let (first, line) = (line_of(&first), line_of(&a.key.span()));
-            let msg =
-                format!("duplicate {} key {:?}, first defined on line {first}", scope.as_str(), key.as_str());
+            let within = dir.as_ref().map(|d| format!(" in dir {:?}", d.path())).unwrap_or_default();
+            let msg = format!(
+                "duplicate {} key {:?}{within}, first defined on line {first}",
+                scope.as_str(),
+                key.as_str()
+            );
             let hint = if !inline_abbrs(src) {
                 format!("delete the [[abbr]] table on line {first} or the one on line {line}")
             } else if first == line {
@@ -163,7 +202,10 @@ pub fn parse(path: &Path, src: &str) -> Result<(AbbrSet, Options, Spans), Error>
             };
             return Err(invalid(a.key.span(), msg, Some(hint)));
         }
-        abbrs.insert(scope, key, expansion);
+        match dir {
+            Some(d) => dirs.entry(d).or_default().insert(scope, key, expansion),
+            None => abbrs.insert(scope, key, expansion),
+        };
     }
     let highlight = |raw: Option<Spanned<RawHighlight>>, name: &str, default: &str| {
         let Some(raw) = raw else { return Ok(None) };
@@ -183,7 +225,7 @@ pub fn parse(path: &Path, src: &str) -> Result<(AbbrSet, Options, Spans), Error>
         highlight_pending: highlight(raw.options.highlight_pending, "highlight_pending", "underline")?,
         highlight_expanded: highlight(raw.options.highlight_expanded, "highlight_expanded", "bold")?,
     };
-    Ok((abbrs, options, spans))
+    Ok(Parsed { abbrs, dirs, options, spans })
 }
 
 /// Whether the file writes its abbreviations as an `abbr = [...]` array instead of `[[abbr]]`
@@ -206,7 +248,9 @@ pub enum Change {
 /// A loaded config. Edits change both `abbrs` and the TOML document; `save` writes the document.
 pub struct Config {
     pub path: PathBuf,
+    /// Abbreviations without a `dir`. Edits change only these.
     pub abbrs: AbbrSet,
+    pub dirs: Dirs,
     pub options: Options,
     spans: Spans,
     src: String,
@@ -221,8 +265,13 @@ impl Config {
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(source) => return Err(Error::Io { path, source }),
         };
-        let (abbrs, options, spans) = parse(&path, &src)?;
-        Ok(Config { path, abbrs, options, spans, src, doc: None })
+        let Parsed { abbrs, dirs, options, spans } = parse(&path, &src)?;
+        Ok(Config { path, abbrs, dirs, options, spans, src, doc: None })
+    }
+
+    /// Every abbreviation, those limited to a directory included.
+    pub fn len(&self) -> usize {
+        self.abbrs.len() + self.dirs.values().map(AbbrSet::len).sum::<usize>()
     }
 
     /// The conflict that putting `requested` at `key` would cause, if `key` exists with a
@@ -413,9 +462,11 @@ fn skip_blank_lines(mut s: &str) -> &str {
     if s.trim().is_empty() { "" } else { s }
 }
 
+/// The table without a `dir` that defines `key` in `scope`.
 fn position(tables: &ArrayOfTables, scope: Scope, key: &Key) -> Option<usize> {
     tables.iter().position(|t| {
-        t.get("key").and_then(Item::as_str) == Some(key.as_str())
+        !t.contains_key("dir")
+            && t.get("key").and_then(Item::as_str) == Some(key.as_str())
             && Scope::from_global(t.get("global").and_then(Item::as_bool).unwrap_or(false)) == scope
     })
 }
@@ -528,11 +579,11 @@ mod tests {
     use super::*;
 
     fn parse_str(src: &str) -> Result<AbbrSet, Error> {
-        parse(Path::new("config.toml"), src).map(|(abbrs, ..)| abbrs)
+        parse(Path::new("config.toml"), src).map(|p| p.abbrs)
     }
 
     fn parse_options(src: &str) -> Result<Options, Error> {
-        parse(Path::new("config.toml"), src).map(|(_, options, _)| options)
+        parse(Path::new("config.toml"), src).map(|p| p.options)
     }
 
     fn key(s: &str) -> Key {
@@ -637,8 +688,8 @@ global = true
 
     fn config(src: &str) -> Config {
         let path = PathBuf::from("config.toml");
-        let (abbrs, options, spans) = parse(&path, src).unwrap();
-        Config { abbrs, options, spans, path, src: src.to_owned(), doc: None }
+        let Parsed { abbrs, dirs, options, spans } = parse(&path, src).unwrap();
+        Config { abbrs, dirs, options, spans, path, src: src.to_owned(), doc: None }
     }
 
     #[test]
@@ -716,6 +767,78 @@ global = true
         let set = parse_str(&out).unwrap();
         assert_eq!(set.len(), 1);
         assert_eq!(set.get(Scope::Command, &key("x")).unwrap().text(), "a");
+    }
+
+    fn parse_home(src: &str) -> Result<Parsed, Error> {
+        parse_with_home(Path::new("config.toml"), src, Some("/home/me"))
+    }
+
+    #[test]
+    fn dir_entries_go_to_their_directory() {
+        let src = "[[abbr]]\nkey = \"t\"\nexpand = \"make test\"\n\n\
+            [[abbr]]\nkey = \"t\"\nexpand = \"bin/rails test\"\ndir = \"~/src/shop\"\n\n\
+            [[abbr]]\nkey = \"t\"\nexpand = \"cargo nextest run\"\ndir = \"/home/me/src/rs/\"\n\n\
+            [[abbr]]\nkey = \"t\"\nexpand = \"| tee\"\nglobal = true\ndir = \"~/src/shop\"\n";
+        let p = parse_home(src).unwrap();
+        assert_eq!(p.abbrs.len(), 1);
+        let dirs: Vec<(&str, &str, usize)> =
+            p.dirs.iter().map(|(d, s)| (d.path(), d.raw(), s.len())).collect();
+        assert_eq!(
+            dirs,
+            [("/home/me/src/rs", "/home/me/src/rs/", 1), ("/home/me/src/shop", "~/src/shop", 2)]
+        );
+        let shop = &p.dirs[&Dir::parse("~/src/shop", Some("/home/me")).unwrap()];
+        assert_eq!(shop.get(Scope::Command, &key("t")).unwrap().text(), "bin/rails test");
+    }
+
+    #[test]
+    fn a_key_appears_once_per_directory_and_scope() {
+        // The same directory spelled two ways.
+        let src = "[[abbr]]\nkey = \"t\"\nexpand = \"a\"\ndir = \"~/shop\"\n\n\
+            [[abbr]]\nkey = \"t\"\nexpand = \"b\"\ndir = \"/home/me/shop/\"\n";
+        let err = parse_home(src).unwrap_err();
+        assert_eq!(err.code(), "config_invalid");
+        assert_eq!(
+            err.message(),
+            "duplicate command key \"t\" in dir \"/home/me/shop\", first defined on line 2"
+        );
+        assert_eq!(err.line(), Some(7));
+    }
+
+    #[test]
+    fn a_bad_dir_points_at_its_value() {
+        for (dir, msg) in [
+            ("src/shop", "dir must be an absolute path or start with ~/"),
+            ("~bob/x", "dir may use ~ for your home directory, not ~user"),
+            ("/a/../b", "dir must not contain .."),
+        ] {
+            let src = format!("[[abbr]]\nkey = \"t\"\nexpand = \"x\"\ndir = \"{dir}\"\n");
+            let err = parse_home(&src).unwrap_err();
+            assert_eq!(err.message(), format!("t: {msg}: {dir:?}"));
+            assert_eq!((err.line(), err.snippet().unwrap().column), (Some(4), 7));
+        }
+        let err = parse_with_home(
+            Path::new("c.toml"),
+            "[[abbr]]\nkey = \"t\"\nexpand = \"x\"\ndir = \"~/a\"\n",
+            None,
+        )
+        .unwrap_err();
+        assert!(err.message().contains("HOME is not set"), "{}", err.message());
+    }
+
+    #[test]
+    fn edits_leave_entries_with_a_dir_alone() {
+        let src = "[[abbr]]\nkey = \"t\"\nexpand = \"in shop\"\ndir = \"/shop\"\n\n\
+            [[abbr]]\nkey = \"t\"\nexpand = \"make test\"\n";
+        let mut c = config(src);
+        assert_eq!(
+            c.put(Scope::Command, key("t"), Expansion::parse("just test").unwrap(), true).unwrap(),
+            Change::Updated
+        );
+        assert_eq!(c.remove(Scope::Command, &key("t")).unwrap(), Change::Removed);
+        assert_eq!(c.remove(Scope::Command, &key("t")).unwrap(), Change::Absent);
+        assert_eq!(rendered(&c), "[[abbr]]\nkey = \"t\"\nexpand = \"in shop\"\ndir = \"/shop\"\n");
+        assert_eq!(c.len(), 1);
     }
 
     #[test]

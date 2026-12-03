@@ -19,7 +19,12 @@ abx does.
   differently in command position. A change to one needs the same change to the other and an entry
   in `cmdpos_cases` in `tests/e2e/run.zsh`, which checks that `abx expand` and the widget agree.
 - **Off costs nothing.** An `[options]` setting that is off generates no code. The highlight
-  hook is installed only when a highlight option is on.
+  hook is installed only when a highlight option is on, and the `chpwd` hook (`_abx_chdir`) only
+  when an entry has a `dir`.
+- **Directories never touch the keystroke path.** Entries with a `dir` are layered over the
+  rest in Rust (`abbr::layered`), and the script holds one set of tables per directory.
+  `_abx_chdir` copies the set for `$PWD` into the tables `_abx_expand` reads, once per `cd` and
+  only when the set changes. `abx expand` layers the same way for `$PWD` or `--dir`.
 - **Parse at the boundary.** Config text, CLI arguments and import input become `Key`,
   `Expansion` and `Scope` (`src/abbr.rs`) as soon as they arrive. Code past that point trusts
   those types.
@@ -176,7 +181,8 @@ effect on JSON. `abx --json` with no command is a usage error.
 {"config": "/path/config.toml", "abbreviations": [{"key": "gs", "scope": "command", "expand": "git status"}]}
 ```
 
-Command scope first, then global, each sorted by key in byte order.
+Command scope first, then global, each sorted by key in byte order. Entries with a `dir` follow,
+by directory path, each with `"dir"` as the config wrote it.
 
 ### `add`, `rm`, `import zsh-abbr`, `import aliases`
 
@@ -195,6 +201,9 @@ replaces an earlier one. With `dry_run: true`, nothing was written.
 {"input": "echo gcm", "expanded": false, "reason": "not_command_position"}
 ```
 
+It uses the abbreviations that apply in the current directory, `$PWD` when that names it, or in
+`--dir DIR`.
+
 `cursor` counts characters in `line`, as zsh's `$CURSOR` does. `reason` is `no_word`,
 `no_match`, `not_command_position` or `quoted`.
 
@@ -205,7 +214,8 @@ replaces an earlier one. With `dry_run: true`, nothing was written.
 ```
 
 `code` is `shadows_command` (with `path`) or `duplicate_across_scopes`. Warnings are sorted by
-key, and `shadows_command` comes before `duplicate_across_scopes` for the same key.
+key, and `shadows_command` comes before `duplicate_across_scopes` for the same key. Warnings for
+entries with a `dir` follow, by directory, and carry `dir`. `abbreviations` counts every entry.
 
 ### `init zsh`
 

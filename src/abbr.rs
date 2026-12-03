@@ -251,6 +251,122 @@ impl AbbrSet {
     }
 }
 
+/// A directory an abbreviation is limited to, as written in the config and as an absolute path:
+/// `~` expanded, no trailing `/`, and no empty or `.` components. Ordered by path, so a directory
+/// sorts before the directories inside it. Two spellings of one path are the same directory.
+#[derive(Debug, Clone)]
+pub struct Dir {
+    path: String,
+    raw: String,
+}
+
+impl PartialEq for Dir {
+    fn eq(&self, other: &Dir) -> bool {
+        self.path == other.path
+    }
+}
+
+impl Eq for Dir {}
+
+impl PartialOrd for Dir {
+    fn partial_cmp(&self, other: &Dir) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Dir {
+    fn cmp(&self, other: &Dir) -> std::cmp::Ordering {
+        self.path.cmp(&other.path)
+    }
+}
+
+impl std::hash::Hash for Dir {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.path.hash(state);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirError {
+    Relative,
+    OtherUser,
+    NoHome,
+    Parent,
+    Nul,
+}
+
+impl fmt::Display for DirError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            DirError::Relative => "dir must be an absolute path or start with ~/",
+            DirError::OtherUser => "dir may use ~ for your home directory, not ~user",
+            DirError::NoHome => "dir starts with ~, but HOME is not set to an absolute path",
+            DirError::Parent => "dir must not contain ..",
+            DirError::Nul => "dir contains a NUL character",
+        })
+    }
+}
+
+impl Dir {
+    /// Parse `raw`, expanding a leading `~` to `home`.
+    pub fn parse(raw: &str, home: Option<&str>) -> Result<Dir, DirError> {
+        if raw.contains('\0') {
+            return Err(DirError::Nul);
+        }
+        let full = match raw.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+                let home = home.filter(|h| h.starts_with('/')).ok_or(DirError::NoHome)?;
+                format!("{home}{rest}")
+            }
+            Some(_) => return Err(DirError::OtherUser),
+            None if raw.starts_with('/') => raw.to_owned(),
+            None => return Err(DirError::Relative),
+        };
+        let mut path = String::with_capacity(full.len());
+        for part in full.split('/').filter(|p| !p.is_empty() && *p != ".") {
+            if part == ".." {
+                return Err(DirError::Parent);
+            }
+            path.push('/');
+            path.push_str(part);
+        }
+        if path.is_empty() {
+            path.push('/');
+        }
+        Ok(Dir { path, raw: raw.to_owned() })
+    }
+
+    /// The absolute path.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The text the config wrote.
+    pub fn raw(&self) -> &str {
+        &self.raw
+    }
+
+    /// Whether `pwd` is this directory or inside it, comparing paths as text, as zsh's logical
+    /// `$PWD` reads.
+    pub fn contains(&self, pwd: &str) -> bool {
+        let base = self.path.trim_end_matches('/');
+        pwd.strip_prefix(base).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }
+}
+
+/// The abbreviations that apply in `pwd`: `base`, then each directory that contains `pwd`, from
+/// the outermost to the innermost, each replacing the keys it defines.
+pub fn layered(base: &AbbrSet, dirs: &BTreeMap<Dir, AbbrSet>, pwd: &str) -> AbbrSet {
+    let mut out = base.clone();
+    // Directories sort before the ones inside them, so the matches come outermost first.
+    for (_, set) in dirs.iter().filter(|(d, _)| d.contains(pwd)) {
+        for (scope, key, expansion) in set.iter() {
+            out.insert(scope, key.clone(), expansion.clone());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 impl Expansion {
     pub fn text(&self) -> &str {
@@ -262,6 +378,59 @@ impl Expansion {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn dir_expands_home_and_normalizes() {
+        let home = Some("/home/me");
+        let path = |raw| Dir::parse(raw, home).map(|d| d.path().to_owned());
+        assert_eq!(path("~/src/shop"), Ok("/home/me/src/shop".to_owned()));
+        assert_eq!(path("~"), Ok("/home/me".to_owned()));
+        assert_eq!(path("/srv//app/./"), Ok("/srv/app".to_owned()));
+        assert_eq!(path("/"), Ok("/".to_owned()));
+        assert_eq!(Dir::parse("~/x", Some("/home/me/")).unwrap().path(), "/home/me/x");
+        assert_eq!(path("src"), Err(DirError::Relative));
+        assert_eq!(path("~bob/src"), Err(DirError::OtherUser));
+        assert_eq!(path("/a/../b"), Err(DirError::Parent));
+        assert_eq!(Dir::parse("~/x", None), Err(DirError::NoHome));
+        assert_eq!(Dir::parse("~/x", Some("rel")), Err(DirError::NoHome));
+        assert_eq!(Dir::parse("~/x", home).unwrap().raw(), "~/x");
+    }
+
+    #[test]
+    fn dir_contains_itself_and_below_only() {
+        let d = Dir::parse("/src/shop", None).unwrap();
+        assert!(d.contains("/src/shop"));
+        assert!(d.contains("/src/shop/app/models"));
+        assert!(!d.contains("/src/shopping"));
+        assert!(!d.contains("/src"));
+        assert!(Dir::parse("/", None).unwrap().contains("/anything"));
+    }
+
+    #[test]
+    fn layered_lets_the_innermost_directory_win() {
+        let set = |pairs: &[(&str, &str)]| {
+            let mut s = AbbrSet::default();
+            for (k, e) in pairs {
+                s.insert(Scope::Command, Key::parse(k).unwrap(), Expansion::parse(e).unwrap());
+            }
+            s
+        };
+        let base = set(&[("t", "make test"), ("gs", "git status")]);
+        let dirs = BTreeMap::from([
+            (Dir::parse("/src", None).unwrap(), set(&[("t", "outer"), ("o", "only outer")])),
+            (Dir::parse("/src/shop", None).unwrap(), set(&[("t", "bin/rails test")])),
+        ]);
+        let text = |pwd, k: &str| {
+            layered(&base, &dirs, pwd)
+                .get(Scope::Command, &Key::parse(k).unwrap())
+                .map(|e| e.text().to_owned())
+        };
+        assert_eq!(text("/src/shop/app", "t").as_deref(), Some("bin/rails test"));
+        assert_eq!(text("/src/shop/app", "o").as_deref(), Some("only outer"));
+        assert_eq!(text("/src/other", "t").as_deref(), Some("outer"));
+        assert_eq!(text("/home", "t").as_deref(), Some("make test"));
+        assert_eq!(text("/home", "o"), None);
+    }
 
     #[test]
     fn key_accepts_ordinary_words() {

@@ -9,6 +9,8 @@
 # (c) Added startup: `zsh -i -c exit` with the cached loader in .zshrc versus an empty .zshrc.
 # (d) With both [options] highlights on: the zle-line-pre-redraw hook per redraw, and a trigger
 #     key that expands and marks the expansion.
+# (e) With 10 directories of 10 abbreviations each besides the 100: expansion inside one of
+#     them, and the chpwd hook switching tables between two of them.
 # Every figure is the median of several rounds, with the range, and each case checks that the
 # expansion actually happened.
 
@@ -166,6 +168,41 @@ for (( r = 1; r <= ROUNDS; r++ )); do
   done
 done
 
+# (e) Abbreviations with a dir. The keystroke path reads the same tables, so (a) should not move.
+dir_config=${ABX_CONFIG:h}/dirs.toml
+{
+  cat $ABX_CONFIG
+  integer d
+  for (( d = 1; d <= 10; d++ )); do
+    mkdir -p $T/d$d || exit 1
+    for (( i = 1; i <= 10; i++ )); do
+      print -r -- "[[abbr]]"$'\n'"key = \"c$i\""$'\n'"expand = \"dir-$d-$i\""$'\n'"dir = \"$T/d$d\""$'\n'
+    done
+  done
+} > $dir_config
+ABX_CONFIG=$dir_config $ABX_BIN init zsh > $T/dirs.zsh || exit 1
+builtin cd -q $T/d3
+source $T/dirs.zsh
+[[ $_abx_cmd[c5] == dir-3-5 && $_abx_cmd[c50] == 'command-50 --flag value' ]] ||
+  { print -u2 -r -- "bench: the dir tables are not active in $PWD"; exit 1; }
+dir_samples=() chdir_samples=()
+for (( r = 1; r <= ROUNDS; r++ )); do
+  time_loop $input[hit-command] noop
+  base=$REPLY
+  time_loop $input[hit-command] _abx_expand
+  [[ $LBUFFER == $want[hit-command] ]] || { print -u2 -r -- "bench: dir case did not expand"; exit 1; }
+  dir_samples+=($(( (REPLY - base) / N )))
+  t0=$EPOCHREALTIME
+  for (( i = 0; i < 1000; i++ )); do builtin cd -q $T/d7; builtin cd -q $T/d3; done
+  base=$(( (EPOCHREALTIME - t0) * 1e9 ))
+  t0=$EPOCHREALTIME
+  for (( i = 0; i < 1000; i++ )); do builtin cd -q $T/d7; _abx_chdir; builtin cd -q $T/d3; _abx_chdir; done
+  ns=$(( (EPOCHREALTIME - t0) * 1e9 ))
+  [[ $_abx_cmd[c5] == dir-3-5 ]] || { print -u2 -r -- "bench: the chpwd hook did not switch tables"; exit 1; }
+  chdir_samples+=($(( (ns - base) / 2000 )))
+done
+builtin cd -q $T
+
 # (c) Startup, alternating with and without abx so drift hits both sides.
 mkdir -p $T/with $T/without
 $ABX_BIN init zsh --print-loader > $T/with/.zshrc
@@ -232,3 +269,14 @@ print -r -- "| --- | --- | --- | --- |"
 for c in $hl_cases; do
   print -r -- "| $c | \`${hl_input[$c][1,24]}${${hl_input[$c][25,-1]}:+…}\` | $(stats ${=hl_samples[$c]}) |"
 done
+print
+print -r -- "### (e) Abbreviations with a dir"
+print
+print -r -- "10 directories with 10 command abbreviations each, besides the 100. Expansion of \`sudo c50\`"
+print -r -- "inside one of them, and the chpwd hook switching between two of them, without the \`cd\` itself."
+print -r -- "Median of $ROUNDS rounds. Unit: microseconds."
+print
+print -r -- "| case | median | range |"
+print -r -- "| --- | --- | --- |"
+print -r -- "| hit-command in a dir | $(stats $dir_samples) |"
+print -r -- "| chpwd hook per cd | $(stats $chdir_samples) |"

@@ -217,6 +217,55 @@ fn ls_orders_command_scope_first_then_by_key() {
 }
 
 #[test]
+fn abbreviations_with_a_dir_list_expand_and_check_per_directory() {
+    let env = Env::new();
+    let shop = env.dir.path().join("shop");
+    fs::create_dir_all(shop.join("app")).unwrap();
+    env.write_config(
+        "[[abbr]]\nkey = \"t\"\nexpand = \"make test\"\n\n\
+         [[abbr]]\nkey = \"t\"\nexpand = \"bin/rails test\"\ndir = \"~/shop\"\n\n\
+         [[abbr]]\nkey = \"t\"\nexpand = \"| tee\"\nglobal = true\ndir = \"~/shop\"\n",
+    );
+    let r = env.json(&["ls"], 0);
+    assert_eq!(
+        r["abbreviations"],
+        json!([
+            {"key": "t", "scope": "command", "expand": "make test"},
+            {"key": "t", "scope": "command", "expand": "bin/rails test", "dir": "~/shop"},
+            {"key": "t", "scope": "global", "expand": "| tee", "dir": "~/shop"}
+        ])
+    );
+    let (out, _) = env.human(&["ls"], 0);
+    assert_eq!(
+        out,
+        "command\n  t  make test\n\ncommand in ~/shop\n  t  bin/rails test\n\nglobal in ~/shop\n  t  | tee\n"
+    );
+
+    let in_dir = |dir: &Path| {
+        let out = env.cmd(&["--json", "expand", "t"]).current_dir(dir).env("PWD", dir).output().unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["line"].clone()
+    };
+    assert_eq!(in_dir(&shop.join("app")), "bin/rails test");
+    assert_eq!(in_dir(env.dir.path()), "make test");
+    let shop_arg = shop.to_str().unwrap();
+    assert_eq!(env.json(&["expand", "t", "--dir", shop_arg], 0)["line"], "bin/rails test");
+    assert_eq!(env.json(&["expand", "ls t", "--dir", shop_arg], 0)["line"], "ls | tee");
+    assert_eq!(env.json(&["expand", "ls t", "--dir", "/"], 0)["reason"], "not_command_position");
+
+    let r = env.json(&["check"], 0);
+    assert_eq!(r["abbreviations"], 3);
+    assert_eq!(
+        r["warnings"],
+        json!([{"code": "duplicate_across_scopes", "key": "t", "scope": "global", "dir": "~/shop",
+            "message": "t is defined in both scopes in ~/shop; the command one wins in command position"}])
+    );
+
+    // Edits change the entry without a dir.
+    env.json(&["rm", "t"], 0);
+    assert_eq!(env.json(&["ls"], 0)["abbreviations"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn expand_reports_scope_line_cursor_and_reasons() {
     let env = Env::new();
     env.json(&["add", "gcm", "git commit -m \"%\""], 0);
