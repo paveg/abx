@@ -78,6 +78,7 @@ goreleaser release --snapshot --clean   # needs zig and cargo-zigbuild; writes d
 | `src/error.rs` | Every user-facing error, its JSON code, its file location (`Snippet`) and its hint. |
 | `src/zsh.rs` | Quoting, the generated script, the loader, the cache path. |
 | `src/import.rs` | zsh-abbr and `alias` importers. |
+| `src/suggest.rs` | History parsing, candidate ranking and key proposals for `abx suggest`. |
 | `src/setup.rs` | `abx setup` and `abx doctor`. |
 | `src/zshrc.rs` | Reading `.zshrc`: the loader block, where abx loads, and lines that rebind its keys. |
 | `src/ui.rs` | Color, status marks, the error renderer, and the guide that bare `abx` prints. |
@@ -154,6 +155,7 @@ effect on JSON. `abx --json` with no command is a usage error.
 | `usage` | Bad arguments. |
 | `no_config_path` | No `ABX_CONFIG`, `XDG_CONFIG_HOME` or `HOME`. |
 | `no_zshrc_path` | `abx setup` found neither `ZDOTDIR` nor `HOME`. |
+| `no_history_path` | `abx suggest` got no FILE and found none of `HISTFILE`, `ZDOTDIR` and `HOME`. |
 | `io` | A file could not be read or written. |
 | `config_syntax` | The config is not valid TOML or has an unknown field. |
 | `config_invalid` | Bad key, bad expansion, or duplicate key in one scope. |
@@ -197,6 +199,17 @@ replaces an earlier one. With `dry_run: true`, nothing was written.
 
 `cursor` counts characters in `line`, as zsh's `$CURSOR` does. `reason` is `no_word`,
 `no_match`, `not_command_position` or `quoted`.
+
+### `suggest [FILE]`
+
+```json
+{"history": "/home/me/.zsh_history", "entries": 18234, "suggestions": [{"key": "gcm", "expand": "git commit -m", "count": 412, "saved": 3708}]}
+```
+
+`entries` counts history commands after multi-line entries are joined. `count` is how many start
+with `expand`, and `saved` is `count × (length of expand − length of key − 1)`, in characters.
+Suggestions are sorted by `saved`, then by `expand`, and cut to `--limit`. `--commands` changes
+human output only. `key` is free in both scopes, not a zsh builtin and not a program on `PATH`.
 
 ### `check`
 
