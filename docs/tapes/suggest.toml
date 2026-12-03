@@ -1,0 +1,6 @@
+[options]
+highlight_expanded = "fg=green"
+
+[[abbr]]
+key = "gs"
+expand = "git status"
