@@ -1,0 +1,20 @@
+[options]
+highlight_pending = true
+highlight_expanded = "fg=green"
+
+[[abbr]]
+key = "gs"
+expand = "git status"
+
+[[abbr]]
+key = "gcm"
+expand = "git commit -m \"%\""
+
+[[abbr]]
+key = "dcu"
+expand = "docker compose up -d"
+
+[[abbr]]
+key = "G"
+expand = "| grep"
+global = true

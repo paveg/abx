@@ -1,0 +1,16 @@
+[options]
+highlight_expanded = "fg=green"
+
+[[abbr]]
+key = "t"
+expand = "make test"
+
+[[abbr]]
+key = "t"
+expand = "bin/rails test"
+dir = "~/src/shop"
+
+[[abbr]]
+key = "t"
+expand = "cargo nextest run"
+dir = "~/src/engine"

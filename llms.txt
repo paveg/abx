@@ -1,0 +1,31 @@
+# abx
+
+> abx is a fish-style abbreviation expander for zsh, written in Rust and MIT licensed. Type an abbreviation such as `gs`, press Space, and the line becomes `git status` before it runs, so shell history keeps the full command. It is a drop-in replacement for zsh-abbr, whose license does not allow commercial use.
+
+abx compiles the abbreviations in `~/.config/abx/config.toml` into a cached zsh script, so a keypress runs only zsh builtins and starts no process (20 to 68 µs per trigger key, +0.8 ms shell startup). Install with `brew install paveg/tap/abx`, `nix profile add github:paveg/abx` or `cargo install --git https://github.com/paveg/abx`, then run `abx setup --write` and `abx add gs 'git status'`.
+
+Key facts:
+
+- Trigger keys: Space, `;`, `|`, `&` and Enter expand the word before the cursor.
+- Command abbreviations expand only in command position; `global = true` expands anywhere.
+- `%` in an expansion marks where the cursor lands.
+- `dir = "~/src/project"` limits an abbreviation to a directory tree; the innermost match wins.
+- `abx suggest "$HISTFILE"` ranks commands from zsh history that are worth an abbreviation.
+- `abx import zsh-abbr` and `alias -L | abx import aliases` migrate existing setups.
+- `abx doctor` diagnoses the config, cache, `.zshrc` and key bindings. Every command accepts `--json`.
+
+## Docs
+
+- [README](https://raw.githubusercontent.com/paveg/abx/main/README.md): Overview, install, quick start, features, migration from zsh-abbr and the CLI reference
+- [Install](https://raw.githubusercontent.com/paveg/abx/main/docs/install.md): Homebrew, Nix flake and home-manager module, Cargo, release archives, plugin managers
+- [Configuration](https://raw.githubusercontent.com/paveg/abx/main/docs/configuration.md): Config file location, fields, command and global scope, per-directory abbreviations, cursor marker, highlight options
+- [How it works](https://raw.githubusercontent.com/paveg/abx/main/docs/how-it-works.md): Keypress, startup and cache reload, key bindings and load order, known limitations
+
+## Agents
+
+- [AGENTS.md](https://raw.githubusercontent.com/paveg/abx/main/AGENTS.md): JSON output of each command, exit codes and code invariants for AI agents that operate or change abx
+
+## Optional
+
+- [Releases](https://github.com/paveg/abx/releases): Changelog and prebuilt archives for Linux and macOS
+- [Source](https://github.com/paveg/abx): Repository

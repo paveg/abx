@@ -1,0 +1,620 @@
+kubectl get pods
+git status
+git commit -m "update docs"
+bundle exec rspec
+git status
+git status
+git push origin main
+kubectl get pods
+ls
+git status
+kubectl get pods
+ls
+git commit -m "fix typo"
+ls
+kubectl get pods
+cargo nextest run
+ls
+ls
+kubectl logs -f deploy/web
+cd ..
+git status
+git status
+docker compose up -d
+bundle exec rspec
+git status
+ls
+cargo nextest run
+git commit -m "add tests"
+git status
+ls
+kubectl get pods
+git commit -m "update docs"
+docker compose logs -f api
+kubectl get pods
+git push origin main
+git push origin main
+docker compose up -d
+kubectl get pods
+git commit -m "bump deps"
+kubectl get pods
+kubectl get pods
+git status
+git commit -m "add tests"
+docker compose up -d
+docker compose up -d
+kubectl logs -f deploy/web
+git commit -m "refactor parser"
+git commit -m "update docs"
+git commit -m "wip"
+git commit -m "bump deps"
+cd ..
+git commit -m "add tests"
+docker compose up -d
+cargo nextest run
+git commit -m "add tests"
+kubectl logs -f deploy/web
+git status
+git commit -m "add tests"
+cd ..
+git commit -m "refactor parser"
+cargo nextest run
+docker compose logs -f api
+git commit -m "add tests"
+git commit -m "refactor parser"
+git commit -m "wip"
+cd ..
+kubectl get pods
+kubectl logs -f deploy/web
+docker compose up -d
+docker compose up -d
+docker compose up -d
+cargo nextest run
+kubectl get pods
+docker compose up -d
+git commit -m "fix typo"
+git commit -m "refactor parser"
+ls
+bundle exec rspec
+cd ..
+docker compose up -d
+git status
+git commit -m "add tests"
+git push origin main
+git push origin main
+git push origin main
+kubectl get pods
+ls
+docker compose up -d
+cargo nextest run
+docker compose up -d
+kubectl get pods
+docker compose up -d
+git commit -m "wip"
+cargo nextest run
+git commit -m "wip"
+kubectl logs -f deploy/web
+git commit -m "add tests"
+docker compose up -d
+git status
+git commit -m "add tests"
+cargo nextest run
+cd ..
+git commit -m "bump deps"
+ls
+git push origin main
+cd ..
+cargo nextest run
+ls
+git commit -m "refactor parser"
+docker compose up -d
+git status
+docker compose up -d
+docker compose up -d
+git commit -m "refactor parser"
+cd ..
+git push origin main
+docker compose logs -f api
+cd ..
+git push origin main
+docker compose up -d
+git commit -m "wip"
+git commit -m "update docs"
+git commit -m "wip"
+git commit -m "fix typo"
+git commit -m "add tests"
+ls
+kubectl get pods
+git commit -m "wip"
+git status
+bundle exec rspec
+git commit -m "wip"
+ls
+git status
+git status
+git commit -m "refactor parser"
+git commit -m "wip"
+git push origin main
+cd ..
+git commit -m "fix typo"
+docker compose logs -f api
+cargo nextest run
+kubectl get pods
+docker compose logs -f api
+git status
+docker compose logs -f api
+docker compose up -d
+kubectl logs -f deploy/web
+git commit -m "refactor parser"
+docker compose up -d
+kubectl get pods
+ls
+ls
+cd ..
+git status
+docker compose logs -f api
+git push origin main
+bundle exec rspec
+bundle exec rspec
+cargo nextest run
+bundle exec rspec
+cd ..
+git status
+ls
+git commit -m "fix typo"
+kubectl logs -f deploy/web
+bundle exec rspec
+git status
+git commit -m "fix typo"
+git push origin main
+docker compose up -d
+git status
+cd ..
+docker compose up -d
+git status
+ls
+git status
+ls
+git status
+ls
+ls
+git push origin main
+git commit -m "fix typo"
+git push origin main
+kubectl get pods
+git commit -m "wip"
+kubectl get pods
+ls
+git commit -m "wip"
+docker compose up -d
+cd ..
+bundle exec rspec
+git status
+ls
+git commit -m "refactor parser"
+cargo nextest run
+ls
+kubectl get pods
+cd ..
+ls
+git status
+git status
+ls
+git commit -m "bump deps"
+git status
+docker compose up -d
+cd ..
+kubectl logs -f deploy/web
+git push origin main
+git commit -m "update docs"
+git commit -m "fix typo"
+cd ..
+git status
+git push origin main
+git status
+docker compose logs -f api
+git commit -m "update docs"
+kubectl logs -f deploy/web
+git commit -m "refactor parser"
+bundle exec rspec
+ls
+git status
+git commit -m "add tests"
+git push origin main
+ls
+bundle exec rspec
+ls
+ls
+git status
+docker compose up -d
+kubectl get pods
+git commit -m "bump deps"
+docker compose up -d
+git push origin main
+git commit -m "update docs"
+git commit -m "update docs"
+bundle exec rspec
+ls
+cd ..
+git commit -m "refactor parser"
+ls
+git status
+git commit -m "add tests"
+git commit -m "refactor parser"
+git commit -m "wip"
+docker compose up -d
+cargo nextest run
+kubectl logs -f deploy/web
+ls
+cargo nextest run
+git status
+git commit -m "wip"
+git status
+ls
+cargo nextest run
+git push origin main
+kubectl logs -f deploy/web
+git commit -m "fix typo"
+git commit -m "update docs"
+git commit -m "wip"
+git commit -m "wip"
+git status
+git commit -m "bump deps"
+git commit -m "bump deps"
+git push origin main
+docker compose logs -f api
+git status
+git status
+docker compose up -d
+git commit -m "refactor parser"
+docker compose up -d
+bundle exec rspec
+git push origin main
+ls
+docker compose logs -f api
+cd ..
+docker compose logs -f api
+git status
+git commit -m "fix typo"
+git commit -m "fix typo"
+git commit -m "refactor parser"
+git commit -m "update docs"
+git commit -m "wip"
+ls
+bundle exec rspec
+git commit -m "update docs"
+git commit -m "wip"
+git status
+git status
+docker compose up -d
+git status
+docker compose up -d
+docker compose up -d
+kubectl logs -f deploy/web
+ls
+git status
+kubectl logs -f deploy/web
+git push origin main
+cd ..
+ls
+git commit -m "fix typo"
+docker compose up -d
+docker compose up -d
+cd ..
+git status
+docker compose up -d
+docker compose logs -f api
+kubectl get pods
+docker compose logs -f api
+bundle exec rspec
+git commit -m "wip"
+git commit -m "add tests"
+kubectl get pods
+docker compose logs -f api
+git commit -m "wip"
+cd ..
+kubectl get pods
+git push origin main
+git commit -m "add tests"
+git commit -m "fix typo"
+docker compose up -d
+git status
+git push origin main
+docker compose up -d
+ls
+git push origin main
+docker compose logs -f api
+cargo nextest run
+git commit -m "fix typo"
+docker compose up -d
+git status
+docker compose logs -f api
+git commit -m "add tests"
+cargo nextest run
+git commit -m "bump deps"
+kubectl get pods
+cargo nextest run
+ls
+cargo nextest run
+cd ..
+git commit -m "update docs"
+git status
+ls
+kubectl get pods
+kubectl get pods
+git status
+git status
+ls
+kubectl get pods
+git push origin main
+cd ..
+git status
+cd ..
+kubectl get pods
+git commit -m "add tests"
+ls
+kubectl logs -f deploy/web
+kubectl get pods
+kubectl get pods
+git commit -m "refactor parser"
+git commit -m "add tests"
+docker compose up -d
+git commit -m "wip"
+git commit -m "bump deps"
+git commit -m "wip"
+kubectl logs -f deploy/web
+git commit -m "wip"
+ls
+git status
+cd ..
+kubectl get pods
+git status
+ls
+git status
+bundle exec rspec
+cargo nextest run
+git status
+git push origin main
+git status
+cargo nextest run
+git commit -m "refactor parser"
+git commit -m "wip"
+git commit -m "add tests"
+git push origin main
+cd ..
+kubectl get pods
+git commit -m "refactor parser"
+kubectl get pods
+kubectl get pods
+bundle exec rspec
+kubectl get pods
+git commit -m "bump deps"
+cargo nextest run
+docker compose logs -f api
+kubectl get pods
+kubectl logs -f deploy/web
+git push origin main
+kubectl get pods
+docker compose up -d
+cargo nextest run
+git commit -m "refactor parser"
+bundle exec rspec
+docker compose logs -f api
+kubectl get pods
+ls
+cargo nextest run
+git push origin main
+git status
+git commit -m "bump deps"
+kubectl get pods
+cargo nextest run
+bundle exec rspec
+cargo nextest run
+ls
+git commit -m "wip"
+ls
+ls
+git commit -m "bump deps"
+git status
+bundle exec rspec
+ls
+git push origin main
+ls
+ls
+git commit -m "wip"
+git commit -m "wip"
+git commit -m "add tests"
+ls
+kubectl logs -f deploy/web
+git commit -m "refactor parser"
+docker compose up -d
+git push origin main
+kubectl get pods
+cargo nextest run
+git status
+git push origin main
+git commit -m "update docs"
+git push origin main
+git status
+bundle exec rspec
+git push origin main
+git commit -m "refactor parser"
+ls
+git commit -m "add tests"
+cd ..
+git commit -m "bump deps"
+git status
+ls
+git status
+docker compose logs -f api
+bundle exec rspec
+docker compose logs -f api
+git status
+cd ..
+git commit -m "bump deps"
+bundle exec rspec
+git push origin main
+bundle exec rspec
+docker compose logs -f api
+git commit -m "bump deps"
+ls
+kubectl get pods
+git commit -m "update docs"
+git status
+ls
+bundle exec rspec
+docker compose up -d
+ls
+git commit -m "fix typo"
+git push origin main
+git status
+git commit -m "refactor parser"
+git push origin main
+git status
+ls
+git push origin main
+ls
+cd ..
+cargo nextest run
+git status
+git push origin main
+ls
+cd ..
+kubectl get pods
+cd ..
+docker compose up -d
+git commit -m "bump deps"
+kubectl get pods
+git commit -m "update docs"
+git commit -m "fix typo"
+cargo nextest run
+git commit -m "refactor parser"
+bundle exec rspec
+ls
+docker compose up -d
+cd ..
+ls
+git status
+cd ..
+docker compose up -d
+ls
+git push origin main
+git status
+git commit -m "refactor parser"
+git commit -m "refactor parser"
+kubectl get pods
+docker compose up -d
+git status
+ls
+ls
+git commit -m "wip"
+git status
+cd ..
+ls
+docker compose logs -f api
+kubectl get pods
+cargo nextest run
+kubectl get pods
+docker compose up -d
+cd ..
+git push origin main
+ls
+kubectl get pods
+git status
+docker compose up -d
+git status
+kubectl get pods
+git commit -m "add tests"
+git push origin main
+git commit -m "update docs"
+docker compose up -d
+git status
+docker compose logs -f api
+git commit -m "refactor parser"
+cd ..
+docker compose up -d
+ls
+kubectl get pods
+git status
+bundle exec rspec
+docker compose up -d
+git commit -m "wip"
+git push origin main
+ls
+ls
+ls
+ls
+git commit -m "bump deps"
+git commit -m "add tests"
+ls
+cargo nextest run
+git status
+kubectl get pods
+docker compose up -d
+git status
+docker compose logs -f api
+git commit -m "fix typo"
+git commit -m "update docs"
+git status
+git commit -m "bump deps"
+cd ..
+bundle exec rspec
+git commit -m "bump deps"
+git commit -m "refactor parser"
+git commit -m "bump deps"
+git status
+git commit -m "update docs"
+docker compose up -d
+ls
+docker compose logs -f api
+git commit -m "refactor parser"
+docker compose up -d
+git commit -m "update docs"
+git status
+ls
+git commit -m "refactor parser"
+git status
+git status
+bundle exec rspec
+git status
+cargo nextest run
+ls
+git commit -m "refactor parser"
+cd ..
+git commit -m "wip"
+git push origin main
+cargo nextest run
+git status
+cd ..
+git status
+docker compose up -d
+git commit -m "wip"
+kubectl logs -f deploy/web
+kubectl get pods
+docker compose up -d
+ls
+git commit -m "fix typo"
+kubectl get pods
+kubectl get pods
+bundle exec rspec
+docker compose up -d
+git commit -m "bump deps"
+docker compose up -d
+kubectl get pods
+git status
+git status
+git status
+kubectl logs -f deploy/web
+cargo nextest run
+ls
+docker compose up -d
+kubectl logs -f deploy/web
+cargo nextest run
+git status
+ls
+docker compose up -d
+git commit -m "update docs"
+ls
+git status
+git status
+kubectl get pods
