@@ -173,6 +173,35 @@ loader. `abx doctor` reports `zshrc` as a warning, because `.zshrc` has no loade
 
 If an abbreviation does not expand, run `abx doctor`.
 
+### Find abbreviations in your history
+
+`abx suggest` reads your zsh history and ranks the commands you type often by how many
+characters an abbreviation would save:
+
+```console
+$ abx suggest "$HISTFILE"
+key    uses  saved  expansion
+gcm     412   3708  git commit -m
+dcud    198   2970  docker compose up -d
+kgp     150   1800  kubectl get pods
+
+from 18234 commands in /home/me/.zsh_history; saved counts characters
+add one with abx add gcm 'git commit -m', or list them with --commands
+```
+
+It counts whole commands and their leading words, so `git commit -m` surfaces even though no two
+messages match. A prefix stops before the first quoted, glob or expansion word, and before
+`|`, `;` and other syntax. Each key is the initials of the expansion. When those are already a key
+in your config, a zsh builtin, a program on `PATH` or a word your history runs as a command (an
+alias or a function), abx appends a digit. Expansions already in your config are left out, as are
+the words before the `%` of one with a cursor marker. `--commands` prints one `abx add` line per suggestion to copy, `--limit
+N` shows more or fewer (20 by default), and `--min-count N` drops commands used fewer than N times
+(3 by default).
+
+zsh does not export `HISTFILE`, so pass it as above. Without an argument, abx reads `$HISTFILE` if
+it is exported, else `${ZDOTDIR:-$HOME}/.zsh_history`. Plain and `EXTENDED_HISTORY` files both
+work. `suggest` only reads; nothing changes until you run `abx add`.
+
 ## Configuration
 
 abx reads `$ABX_CONFIG`, else `$XDG_CONFIG_HOME/abx/config.toml`, else
@@ -324,6 +353,7 @@ because plain `alias` output does not mark global aliases. Suffix aliases are sk
 | `abx rm KEY [--global] [--dry-run]` | Remove an abbreviation. Removing a missing one succeeds. |
 | `abx ls` | List abbreviations, command scope first. |
 | `abx expand LINE [--dir DIR]` | Show how the last word of LINE would expand, in the current directory or DIR. |
+| `abx suggest [FILE] [--limit N] [--min-count N] [--commands]` | Rank commands in the zsh history by the characters an abbreviation would save, with a proposed key. |
 | `abx check` | Validate the config. Warn when a key hides a program on `PATH` or is in both scopes. |
 | `abx import zsh-abbr [FILE] [--force] [--dry-run]` | Import zsh-abbr user abbreviations from FILE, or from stdin. |
 | `abx import aliases [--force] [--dry-run]` | Import `alias -L` output from stdin. |

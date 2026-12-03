@@ -384,8 +384,8 @@ pub fn layered(base: &AbbrSet, dirs: &BTreeMap<Dir, AbbrSet>, pwd: &str) -> Abbr
     out
 }
 
-#[cfg(test)]
 impl Expansion {
+    /// The text with the cursor marker removed.
     pub fn text(&self) -> &str {
         &self.text
     }
