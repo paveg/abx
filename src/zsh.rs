@@ -7,8 +7,8 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::abbr::{AbbrSet, Scope};
-use crate::config::{Options, Style};
+use crate::abbr::{AbbrSet, Expansion, Key, Scope, layered};
+use crate::config::{Dirs, Options, Style};
 use crate::line::{CONTROL_OPERATORS, KEYWORDS, PRECOMMANDS, SEPARATORS};
 
 /// Quote `s` as one zsh word whose value is exactly `s`. Everything sits inside single quotes,
@@ -544,24 +544,16 @@ const SYNC: &str = r##"
 /// changes but the paths and identity a cache records; the precmd hook and `abx doctor` compare
 /// it. With a [`Sync`], the first line ends with the identity, and the script installs the precmd
 /// hook.
-pub fn script(abbrs: &AbbrSet, options: &Options, sync: Option<&Sync>) -> String {
+pub fn script(abbrs: &AbbrSet, dirs: &Dirs, options: &Options, sync: Option<&Sync>) -> String {
     let mut body = String::with_capacity(4096 + abbrs.len() * 64);
     body.push_str("() {\n  emulate -L zsh\n  typeset -gA _abx_cmd _abx_cmd_r _abx_glo _abx_glo_r\n");
-    for (scope, name) in [(Scope::Command, "_abx_cmd"), (Scope::Global, "_abx_glo")] {
-        let mut left = format!("  {name}=(\n");
-        let mut right = format!("  {name}_r=(\n");
-        for (key, expansion) in abbrs.scope(scope) {
-            let (l, r) = expansion.split();
-            let key = quote(key.as_str());
-            let _ = writeln!(left, "    {key} {}", quote(l));
-            if expansion.has_cursor() {
-                let _ = writeln!(right, "    {key} {}", quote(r));
-            }
+    if dirs.is_empty() {
+        for scope in [Scope::Command, Scope::Global] {
+            tables(&mut body, scope_name(scope), "", abbrs.scope(scope).iter(), abbrs.scope(scope).iter());
         }
-        body.push_str(&left);
-        body.push_str("  )\n");
-        body.push_str(&right);
-        body.push_str("  )\n");
+        body.push_str(NO_DIRS);
+    } else {
+        dir_tables(&mut body, abbrs, dirs);
     }
     body.push_str(&widgets(options));
     if sync.is_some() {
@@ -590,6 +582,103 @@ pub fn script(abbrs: &AbbrSet, options: &Options, sync: Option<&Sync>) -> String
     out.push_str(&body);
     out
 }
+
+fn scope_name(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Command => "_abx_cmd",
+        Scope::Global => "_abx_glo",
+    }
+}
+
+/// Write `{name}{suffix}`, each key and the text left of its cursor marker from `left`, and
+/// `{name}_r{suffix}`, each key with a marker and the text right of it from `right`.
+fn tables<'a>(
+    out: &mut String,
+    name: &str,
+    suffix: &str,
+    left: impl Iterator<Item = (&'a Key, &'a Expansion)>,
+    right: impl Iterator<Item = (&'a Key, &'a Expansion)>,
+) {
+    let _ = writeln!(out, "  {name}{suffix}=(");
+    for (key, expansion) in left {
+        let _ = writeln!(out, "    {} {}", quote(key.as_str()), quote(expansion.split().0));
+    }
+    let _ = writeln!(out, "  )\n  {name}_r{suffix}=(");
+    for (key, expansion) in right.filter(|(_, e)| e.has_cursor()) {
+        let _ = writeln!(out, "    {} {}", quote(key.as_str()), quote(expansion.split().1));
+    }
+    out.push_str("  )\n");
+}
+
+/// The tables for a config with `dir` entries. Table 0 holds the abbreviations without a dir;
+/// table i, for the i-th directory in `_abx_dirs`, holds what applies inside it: its left side
+/// only where that differs from table 0, which `_abx_chdir` adds to a copy of table 0, and its
+/// right side in full, because a key without a marker there must drop the base's right side.
+fn dir_tables(out: &mut String, base: &AbbrSet, dirs: &Dirs) {
+    out.push_str("  typeset -ga _abx_dirs=(\n");
+    for dir in dirs.keys() {
+        // `/` is written empty, so that `$d/` is the prefix every path inside it starts with.
+        let _ = writeln!(out, "    {}", quote(dir.path().trim_end_matches('/')));
+    }
+    out.push_str("  )\n");
+    let mut names = Vec::new();
+    for i in 0..=dirs.len() {
+        for scope in [Scope::Command, Scope::Global] {
+            names.push(format!("{0}_{i} {0}_r_{i}", scope_name(scope)));
+        }
+    }
+    let _ = writeln!(out, "  typeset -gA {}", names.join(" "));
+    for scope in [Scope::Command, Scope::Global] {
+        let map = base.scope(scope);
+        tables(out, scope_name(scope), "_0", map.iter(), map.iter());
+    }
+    for (i, dir) in dirs.keys().enumerate() {
+        let merged = layered(base, dirs, dir.path());
+        for scope in [Scope::Command, Scope::Global] {
+            let (b, m) = (base.scope(scope), merged.scope(scope));
+            let changed = m.iter().filter(|(k, e)| b.get(*k).is_none_or(|be| be.split().0 != e.split().0));
+            tables(out, scope_name(scope), &format!("_{}", i + 1), changed, m.iter());
+        }
+    }
+    out.push_str(CHDIR);
+}
+
+/// Picks the tables for `$PWD`: the innermost directory in `_abx_dirs` that holds it, or table 0.
+/// Runs when the script is sourced, on every `cd`, and at each prompt for a `cd -q` or `pushd -q`,
+/// which skip chpwd; it returns at once while `$PWD` is unchanged, and copies only when the choice
+/// changes.
+/// The keystroke path reads `_abx_cmd` and the other active tables as before.
+const CHDIR: &str = r##"  _abx_chdir() {
+    emulate -L zsh
+    [[ $PWD == $_abx_dpwd ]] && return 0
+    typeset -g _abx_dpwd=$PWD
+    local d n
+    integer i j
+    for (( j = $#_abx_dirs; j; j-- )); do
+      d=$_abx_dirs[j]
+      [[ $PWD == "$d" || $PWD == "$d"/* ]] && { i=j; break }
+    done
+    (( i == _abx_dir )) && return 0
+    _abx_dir=$i
+    for n in _abx_cmd _abx_glo; do
+      set -A $n "${(@kvP)${:-${n}_0}}" "${(@kvP)${:-${n}_$i}}"
+      set -A ${n}_r "${(@kvP)${:-${n}_r_$i}}"
+    done
+  }
+  typeset -gi _abx_dir=-1
+  typeset -g _abx_dpwd=
+  _abx_chdir
+  (( ${chpwd_functions[(Ie)_abx_chdir]} )) || chpwd_functions+=(_abx_chdir)
+  (( ${precmd_functions[(Ie)_abx_chdir]} )) || precmd_functions+=(_abx_chdir)
+"##;
+
+/// Without `dir` entries: remove the hook a reload left from a config that had them.
+const NO_DIRS: &str = r##"  if (( ${+functions[_abx_chdir]} )); then
+    chpwd_functions=(${chpwd_functions:#_abx_chdir})
+    precmd_functions=(${precmd_functions:#_abx_chdir})
+    unfunction _abx_chdir
+  fi
+"##;
 
 /// The widget functions, with the line rules from `line.rs` filled in, and the highlight hook
 /// when an option turns it on. Placeholders that start a line take whole lines or nothing.
@@ -811,7 +900,7 @@ mod tests {
 
     #[test]
     fn script_defines_left_and_right_parts_per_scope() {
-        let a = arrays(&script(&sample(), &Options::default(), None));
+        let a = arrays(&script(&sample(), &Dirs::new(), &Options::default(), None));
         let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
             pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
         };
@@ -829,12 +918,44 @@ mod tests {
     }
 
     #[test]
+    fn dir_tables_hold_base_and_per_directory_changes() {
+        let mut shop = AbbrSet::default();
+        shop.insert(Scope::Command, Key::parse("gs").unwrap(), Expansion::parse("git status").unwrap());
+        shop.insert(Scope::Command, Key::parse("gcm").unwrap(), Expansion::parse("git commit").unwrap());
+        shop.insert(Scope::Command, Key::parse("t").unwrap(), Expansion::parse("bin/rails test %").unwrap());
+        let dirs = Dirs::from([(crate::abbr::Dir::parse("/src/shop/", None).unwrap(), shop)]);
+        let s = script(&sample(), &dirs, &Options::default(), None);
+        let a = arrays(&s);
+        let keys = |name: &str| a[name].keys().cloned().collect::<Vec<_>>();
+        assert_eq!(
+            a["_abx_cmd_0"],
+            arrays(&script(&sample(), &Dirs::new(), &Options::default(), None))["_abx_cmd"]
+        );
+        // Same left side as the base: gs is left out. gcm's left side changed, t is new.
+        assert_eq!(keys("_abx_cmd_1"), ["gcm", "t"]);
+        assert_eq!(a["_abx_cmd_1"]["t"], "bin/rails test ");
+        // The right side is complete, without the base's gcm marker.
+        assert_eq!(keys("_abx_cmd_r_1"), ["t"]);
+        assert_eq!(keys("_abx_glo_1"), Vec::<String>::new());
+        assert_eq!(keys("_abx_glo_r_1"), ["*"]);
+        assert!(s.contains("  typeset -ga _abx_dirs=(\n    '/src/shop'\n  )\n"), "{s}");
+        assert!(s.contains("chpwd_functions+=(_abx_chdir)"));
+        // `cd -q` skips chpwd, so the prompt checks `$PWD` too.
+        assert!(s.contains("precmd_functions+=(_abx_chdir)"));
+        assert!(!script(&sample(), &Dirs::new(), &Options::default(), None).contains("chpwd_functions+="));
+    }
+
+    #[test]
     fn generation_line_tracks_content() {
-        let a = script(&sample(), &Options::default(), None);
-        assert_eq!(a, script(&sample(), &Options::default(), None), "output must be deterministic");
+        let a = script(&sample(), &Dirs::new(), &Options::default(), None);
+        assert_eq!(
+            a,
+            script(&sample(), &Dirs::new(), &Options::default(), None),
+            "output must be deterministic"
+        );
         let mut changed = sample();
         changed.insert(Scope::Command, Key::parse("gd").unwrap(), Expansion::parse("git diff").unwrap());
-        let b = script(&changed, &Options::default(), None);
+        let b = script(&changed, &Dirs::new(), &Options::default(), None);
         let head = |s: &str| s.lines().next().unwrap().to_owned();
         assert!(head(&a).starts_with("# abx "));
         assert_ne!(head(&a), head(&b));
@@ -849,10 +970,10 @@ mod tests {
     #[test]
     fn sync_hook_only_with_a_cache() {
         let sync = Sync { cache: Path::new("/x/it's.zsh"), identity: "1 2 3 4 5 6 7 8 9 10 -" };
-        let plain = script(&sample(), &Options::default(), None);
+        let plain = script(&sample(), &Dirs::new(), &Options::default(), None);
         assert!(!plain.contains("_abx_sync"));
         assert_eq!(recorded_identity(&plain), None);
-        let s = script(&sample(), &Options::default(), Some(&sync));
+        let s = script(&sample(), &Dirs::new(), &Options::default(), Some(&sync));
         assert!(s.contains("precmd_functions+=(_abx_sync)"));
         assert!(s.contains(&format!(
             "typeset -g _abx_cache={} _abx_id='1 2 3 4 5 6 7 8 9 10 -' _abx_pwd=${{_abx_pwd:-$PWD}}\n",
@@ -861,7 +982,7 @@ mod tests {
         assert_eq!(recorded_identity(&s), Some("1 2 3 4 5 6 7 8 9 10 -"));
         let moved =
             Sync { cache: Path::new("/y/init.zsh"), identity: "1 2 3 4 5 6 7 8 9 10 1 1 1 1 1 1 1 1 1 1" };
-        let t = script(&sample(), &Options::default(), Some(&moved));
+        let t = script(&sample(), &Dirs::new(), &Options::default(), Some(&moved));
         assert_eq!(generation(&s), generation(&t), "the generation covers the script, not what it records");
         assert_ne!(generation(&s), generation(&plain));
     }
@@ -892,12 +1013,12 @@ mod tests {
     }
 
     fn options(src: &str) -> Options {
-        crate::config::parse(Path::new("config.toml"), src).unwrap().1
+        crate::config::parse(Path::new("config.toml"), src).unwrap().options
     }
 
     #[test]
     fn highlighting_off_adds_no_hook_and_no_keystroke_work() {
-        let s = script(&sample(), &Options::default(), None);
+        let s = script(&sample(), &Dirs::new(), &Options::default(), None);
         assert!(!s.contains("region_highlight"));
         assert!(!s.contains("add-zle-hook-widget line-pre-redraw"));
         assert!(
@@ -908,13 +1029,15 @@ mod tests {
 
     #[test]
     fn each_highlight_option_adds_only_its_own_code() {
-        let pending = script(&sample(), &options("[options]\nhighlight_pending = \"fg=cyan\"\n"), None);
+        let pending =
+            script(&sample(), &Dirs::new(), &options("[options]\nhighlight_pending = \"fg=cyan\"\n"), None);
         assert!(pending.contains("add-zle-hook-widget line-pre-redraw _abx_redraw"));
         assert!(pending.contains("$CURSOR fg=cyan memo=abx\")"));
         assert!(pending.contains("if [[ $1 == peek ]]; then"));
         assert!(!pending.contains("if [[ $1 == key ]]; then"));
 
-        let expanded = script(&sample(), &options("[options]\nhighlight_expanded = true\n"), None);
+        let expanded =
+            script(&sample(), &Dirs::new(), &options("[options]\nhighlight_expanded = true\n"), None);
         assert!(expanded.contains("add-zle-hook-widget line-pre-redraw _abx_redraw"));
         assert!(expanded.contains(")) bold memo=abx\"\n"));
         assert!(expanded.contains("if [[ $1 == key ]]; then"));
@@ -924,7 +1047,7 @@ mod tests {
 
     #[test]
     fn tables_from_line_rs_are_emitted() {
-        let s = script(&AbbrSet::default(), &Options::default(), None);
+        let s = script(&AbbrSet::default(), &Dirs::new(), &Options::default(), None);
         assert!(s.contains("local w=${LBUFFER##*[[:space:]';|&(']}\n"));
         assert!(s.contains(
             "        (';'|';;'|';&'|';|'|'&'|'&|'|'&!'|'|'|'|&'|'&&'|'||'|'()') s=c r=0; continue ;;\n"

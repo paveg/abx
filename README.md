@@ -235,6 +235,41 @@ global = true                    # expand anywhere, not only as the command
 | `key` | The word you type. It cannot be empty or contain whitespace, control characters, or any of `;` `\|` `&` `(` `)` `<` `>` `'` `"` `` ` `` `\`. A key appears once per scope. |
 | `expand` | The text that replaces the key. |
 | `global` | `true` expands the key anywhere on the line. The default, `false`, expands it only in command position. |
+| `dir` | Expand only in this directory and the directories inside it. See [Per-directory abbreviations](#per-directory-abbreviations). |
+
+### Per-directory abbreviations
+
+Some abbreviations only make sense in one project. `dir` limits an entry to a directory and
+everything below it:
+
+```toml
+[[abbr]]
+key = "t"
+expand = "make test"
+
+[[abbr]]
+key = "t"
+expand = "bin/rails test"
+dir = "~/src/shop"
+
+[[abbr]]
+key = "t"
+expand = "cargo nextest run"
+dir = "~/src/engine"
+```
+
+In `~/src/shop/app`, `t` expands to `bin/rails test`. Outside both projects it expands to `make
+test`. `dir` is an absolute path, or starts with `~/` for your home directory. A key appears once
+per scope and directory. When several entries for a key match the current directory, the
+innermost directory wins, then the entry without `dir`.
+
+The directory is compared with `$PWD` as text, so a symlinked directory matches by the path you
+`cd` into, as zsh shows it. Switching costs nothing per keystroke: the script keeps one table per
+directory, and a `chpwd` hook picks the one for `$PWD` when you `cd`, without starting a
+process. A config without `dir` entries installs no hook. `abx ls` lists these entries under
+their directory, `abx check` checks them too, and `abx expand LINE --dir DIR` shows how LINE
+would expand in DIR. `abx add` and `abx rm` edit only entries without `dir`; write entries with
+`dir` by hand.
 
 ### Cursor marker
 
@@ -317,7 +352,7 @@ because plain `alias` output does not mark global aliases. Suffix aliases are sk
 | `abx add KEY EXPANSION [--global] [--force] [--dry-run]` | Add an abbreviation. Adding an identical one again changes nothing. |
 | `abx rm KEY [--global] [--dry-run]` | Remove an abbreviation. Removing a missing one succeeds. |
 | `abx ls` | List abbreviations, command scope first. |
-| `abx expand LINE` | Show how the last word of LINE would expand. |
+| `abx expand LINE [--dir DIR]` | Show how the last word of LINE would expand, in the current directory or DIR. |
 | `abx suggest [FILE] [--limit N] [--min-count N] [--commands]` | Rank commands in the zsh history by the characters an abbreviation would save, with a proposed key. |
 | `abx check` | Validate the config. Warn when a key hides a program on `PATH` or is in both scopes. |
 | `abx import zsh-abbr [FILE] [--force] [--dry-run]` | Import zsh-abbr user abbreviations from FILE, or from stdin. |

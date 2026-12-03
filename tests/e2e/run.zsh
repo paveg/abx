@@ -469,6 +469,22 @@ integer shell_skip=0
 [[ $doctor =~ '"name": "shell",[[:space:]]+"status": "skip"' ]] && shell_skip=1
 t_result 'doctor in a child shell does not claim abx is loaded there' $shell_skip "got: $doctor"
 
+# An abbreviation with a dir expands in that directory and below, and the table switches on cd.
+mkdir -p $T/proj/sub $T/projx || exit 1
+print -r -- $'\n[[abbr]]\nkey = "pt"\nexpand = "proj test"\ndir = "'$T/proj$'"' >> $ABX_CONFIG
+t_type 'cd $T/proj/sub'$'\r'
+t_expect 'cd into a directory with its own abbreviations' 'cd $T/proj/sub'
+t_ready
+t_line 'an abbreviation with a dir expands below its directory' 'pt ' 'proj test ' 10
+t_type 'cd $T/projx'$'\r'
+t_expect 'cd out of it' 'cd $T/projx'
+t_ready
+t_line 'and not in a directory that only shares its prefix' 'pt ' 'pt ' 3
+t_type 'cd $T/proj'$'\r'
+t_expect 'cd back into it' 'cd $T/proj'
+t_ready
+t_line 'and again in the directory itself' 'pt ' 'proj test ' 10
+
 zpty -d abx
 
 # abx.plugin.zsh, sourced by `zsh -f` with only the PATH given. $2 is the plugin file. The shell
@@ -718,6 +734,25 @@ t_zsh 'p; cd proj; abx add gd "git diff" >/dev/null; p; [[ $(abx doctor) == *"in
   print -rn -- "pass ${_abx_cmd[gd]-} $ABX_CONFIG"' ABX_CONFIG=.config/abx/config.toml
 t_sync 'and abx add and doctor after a cd use that file, which the hook made absolute' \
   "0:git show 1:git show pass git diff ${H:A}/.config/abx/config.toml"
+
+# Abbreviations with a dir: the innermost directory wins, its right side replaces the base's, and
+# a config without dirs removes the chpwd hook.
+t_home dirs
+mkdir -p $H/shop/app $H/shop/vendor $H/shopping $H/rs || exit 1
+print -r -- $'[[abbr]]\nkey = "gs"\nexpand = "git status %"\n\n[[abbr]]\nkey = "gs"\nexpand = "git switch"\ndir = "~/shop"\n\n[[abbr]]\nkey = "gs"\nexpand = "git stash %"\ndir = "~/shop/vendor/"' >| $H/.config/abx/config.toml
+t_zsh 'r() { print -rn -- "[${_abx_cmd_r[gs]-none}] " }
+  p; r; cd shop/app; p; r; cd ../vendor; p; r; cd ~/shopping; p; r; cd ~/shop; p; r
+  [[ $functions[_abx_chdir] != *\$\(* ]] && print -rn -- "nofork "'
+t_sync 'the innermost dir wins and its right side replaces the one outside' \
+  '0:git status  [] 0:git switch [none] 0:git stash  [] 0:git status  [] 0:git switch [none] nofork '
+t_zsh 'q() { local f; for f in $precmd_functions; do $f; done; p }
+  cd shop/app; q; cd -q ~/shopping; q; pushd -q ~/shop; q'
+t_sync 'cd -q and pushd -q, which skip chpwd, switch the tables at the next prompt' \
+  '0:git switch 0:git status  0:git switch '
+t_zsh 'cd shop; print -r -- $'\''[[abbr]]\nkey = "gs"\nexpand = "git show"'\'' >| ~/.config/abx/config.toml
+  p; print -rn -- "${chpwd_functions[(Ie)_abx_chdir]} ${precmd_functions[(Ie)_abx_chdir]} ${+functions[_abx_chdir]} "; cd ~; p'
+t_sync 'a config without dirs takes effect in the directory and removes the chpwd hook' \
+  '1:git show 0 0 0 1:git show '
 
 print -r -- "1..$total"
 exit $(( fails > 0 ))

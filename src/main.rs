@@ -91,7 +91,12 @@ enum Cmd {
     /// List abbreviations, command scope first, each sorted by key
     Ls,
     /// Show how the last word of LINE would expand, as if the cursor were at the end
-    Expand { line: String },
+    Expand {
+        line: String,
+        /// Expand as in DIR instead of the current directory, for abbreviations with a dir
+        #[arg(long, value_name = "DIR")]
+        dir: Option<String>,
+    },
     /// Validate the config and warn about likely mistakes
     Check,
     /// Print the JSON Schema of the config file
@@ -246,6 +251,8 @@ struct AbbrJson<'a> {
     key: &'a str,
     scope: Scope,
     expand: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dir: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -272,6 +279,8 @@ struct WarningJson {
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dir: Option<String>,
 }
 
 fn parse_key(input: String) -> Result<Key, Error> {
@@ -304,19 +313,38 @@ fn run(cmd: Cmd, json: bool, p: Paint) -> Result<ExitCode, Error> {
         }
         Cmd::Ls => {
             let config = Config::load(config::default_path()?)?;
-            let abbreviations: Vec<AbbrJson> = config
-                .abbrs
-                .iter()
-                .map(|(scope, key, e)| AbbrJson { key: key.as_str(), scope, expand: e.to_raw() })
+            let sets = std::iter::once((None, &config.abbrs))
+                .chain(config.dirs.iter().map(|(d, set)| (Some(d.raw()), set)));
+            let abbreviations: Vec<AbbrJson> = sets
+                .flat_map(|(dir, set)| {
+                    set.iter().map(move |(scope, key, e)| AbbrJson {
+                        key: key.as_str(),
+                        scope,
+                        expand: e.to_raw(),
+                        dir,
+                    })
+                })
                 .collect();
             emit(json, &json!({"config": config.path, "abbreviations": abbreviations}), || {
                 ls_human(&config.path, &abbreviations, p)
             });
             Ok(())
         }
-        Cmd::Expand { line } => {
+        Cmd::Expand { line, dir } => {
             let config = Config::load(config::default_path()?)?;
-            let (report, human) = match line::expand(&config.abbrs, &line) {
+            let abbrs = if config.dirs.is_empty() {
+                config.abbrs.clone()
+            } else {
+                // As zsh's `cd DIR` would set `$PWD`: relative to the logical current directory,
+                // `..` taken off the text, not through symlinks.
+                let pwd = match dir {
+                    Some(d) if d.starts_with('/') => d,
+                    Some(d) => format!("{}/{d}", logical_pwd()?.to_string_lossy()),
+                    None => logical_pwd()?.to_string_lossy().into_owned(),
+                };
+                abbr::layered(&config.abbrs, &config.dirs, &abbr::logical(&pwd))
+            };
+            let (report, human) = match line::expand(&abbrs, &line) {
                 Outcome::Expanded { scope, key, line: expanded, cursor } => {
                     let at_end = cursor == expanded.chars().count();
                     let human = if at_end {
@@ -338,10 +366,9 @@ fn run(cmd: Cmd, json: bool, p: Paint) -> Result<ExitCode, Error> {
         Cmd::Check => {
             let config = Config::load(config::default_path()?)?;
             let warnings = check(&config);
-            let report =
-                json!({"config": config.path, "abbreviations": config.abbrs.len(), "warnings": warnings});
+            let report = json!({"config": config.path, "abbreviations": config.len(), "warnings": warnings});
             emit(json, &report, || {
-                let n = ui::count(config.abbrs.len(), "abbreviation");
+                let n = ui::count(config.len(), "abbreviation");
                 let summary = format!("{n} in {}", config.path.display());
                 let mut out = Status::Pass.line(p, &summary, None);
                 for w in &warnings {
@@ -372,6 +399,19 @@ fn run(cmd: Cmd, json: bool, p: Paint) -> Result<ExitCode, Error> {
     done.map(|()| ExitCode::SUCCESS)
 }
 
+/// The current directory as the shell spells it: `$PWD` when it names this directory, through
+/// symlinks included, or when the directory was removed and has no path left; else the resolved
+/// path.
+fn logical_pwd() -> Result<PathBuf, Error> {
+    let pwd = std::env::var_os("PWD").map(PathBuf::from).filter(|p| p.is_absolute());
+    let cwd = match std::env::current_dir() {
+        Ok(cwd) => cwd,
+        Err(source) => return pwd.ok_or(Error::Io { path: PathBuf::from("."), source }),
+    };
+    let same = |p: &PathBuf| std::fs::canonicalize(p).ok() == std::fs::canonicalize(&cwd).ok();
+    Ok(pwd.filter(same).unwrap_or(cwd))
+}
+
 /// `abx ls` for people: a section per scope, keys in one column, the cursor marker colored.
 fn ls_human(config: &Path, abbreviations: &[AbbrJson], p: Paint) -> String {
     if abbreviations.is_empty() {
@@ -379,16 +419,22 @@ fn ls_human(config: &Path, abbreviations: &[AbbrJson], p: Paint) -> String {
         return format!("no abbreviations in {}\nadd one with {add}\n", config.display());
     }
     let width = abbreviations.iter().map(|a| ui::width(a.key)).max().unwrap_or(0);
+    let mut dirs: Vec<Option<&str>> = abbreviations.iter().map(|a| a.dir).collect();
+    dirs.dedup();
     let mut out = String::new();
-    for scope in [Scope::Command, Scope::Global] {
-        let mut rows = abbreviations.iter().filter(|a| a.scope == scope).peekable();
+    for (dir, scope) in dirs.into_iter().flat_map(|d| [(d, Scope::Command), (d, Scope::Global)]) {
+        let mut rows = abbreviations.iter().filter(|a| a.scope == scope && a.dir == dir).peekable();
         if rows.peek().is_none() {
             continue;
         }
         if !out.is_empty() {
             out.push('\n');
         }
-        let _ = writeln!(out, "{}", p.paint(BOLD, scope.as_str()));
+        let heading = match dir {
+            Some(d) => format!("{} in {d}", scope.as_str()),
+            None => scope.as_str().to_owned(),
+        };
+        let _ = writeln!(out, "{}", p.paint(BOLD, heading));
         for a in rows {
             let pad = width - ui::width(a.key);
             let _ =
@@ -432,7 +478,7 @@ fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), E
     let config_path = config::default_path()?;
     let Some(output) = output else {
         let config = Config::load(config_path)?;
-        let script = zsh::script(&config.abbrs, &config.options, None);
+        let script = zsh::script(&config.abbrs, &config.dirs, &config.options, None);
         emit(json, &json!({"script": script}), || script.clone());
         return Ok(());
     };
@@ -444,12 +490,12 @@ fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), E
     let identity = zsh::identity(&bin, &config_path);
     let config = Config::load(config_path.clone())?;
     let sync = zsh::Sync { cache: &output, identity: &identity };
-    let script = zsh::script(&config.abbrs, &config.options, Some(&sync));
+    let script = zsh::script(&config.abbrs, &config.dirs, &config.options, Some(&sync));
     config::write_atomic(&output, script.as_bytes(), false)
         .map_err(|source| Error::Io { path: output.clone(), source })?;
     if json {
         let generation = zsh::generation(&script).unwrap_or_default();
-        let report = json!({"output": output, "config": config_path, "generation": generation, "abbreviations": config.abbrs.len()});
+        let report = json!({"output": output, "config": config_path, "generation": generation, "abbreviations": config.len()});
         write_stdout(&to_json(&report));
     }
     Ok(())
@@ -641,24 +687,54 @@ fn check(config: &Config) -> Vec<WarningJson> {
     let path_dirs: Vec<PathBuf> =
         std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     let mut warnings = Vec::new();
-    for key in config.abbrs.scope(Scope::Command).keys() {
-        if let Some(path) = find_executable(&path_dirs, key.as_str()) {
-            warnings.push(WarningJson {
-                code: "shadows_command",
-                key: key.to_string(),
-                scope: Scope::Command,
-                message: format!("{key} hides the command {} in command position", path.display()),
-                path: Some(path),
-            });
+    let sets =
+        std::iter::once((None, &config.abbrs)).chain(config.dirs.iter().map(|(d, set)| (Some(d.raw()), set)));
+    for (dir, set) in sets {
+        let within = dir.map(|d| format!(" in {d}")).unwrap_or_default();
+        for key in set.scope(Scope::Command).keys() {
+            if let Some(path) = find_executable(&path_dirs, key.as_str()) {
+                warnings.push(WarningJson {
+                    code: "shadows_command",
+                    key: key.to_string(),
+                    scope: Scope::Command,
+                    message: format!(
+                        "{key} hides the command {} in command position{within}",
+                        path.display()
+                    ),
+                    path: Some(path),
+                    dir: dir.map(str::to_owned),
+                });
+            }
+            // In a directory, the global keys from outside any dir apply too.
+            let base_global = dir.is_some() && config.abbrs.scope(Scope::Global).contains_key(key);
+            if set.scope(Scope::Global).contains_key(key) || base_global {
+                warnings.push(WarningJson {
+                    code: "duplicate_across_scopes",
+                    key: key.to_string(),
+                    scope: Scope::Global,
+                    message: format!(
+                        "{key} is defined in both scopes{within}; the command one wins in command position"
+                    ),
+                    path: None,
+                    dir: dir.map(str::to_owned),
+                });
+            }
         }
-        if config.abbrs.scope(Scope::Global).contains_key(key) {
-            warnings.push(WarningJson {
-                code: "duplicate_across_scopes",
-                key: key.to_string(),
-                scope: Scope::Global,
-                message: format!("{key} is defined in both scopes; the command one wins in command position"),
-                path: None,
-            });
+        // A global key in a directory meets the command key of the same name from outside any dir.
+        let base = config.abbrs.scope(Scope::Command);
+        for key in set.scope(Scope::Global).keys() {
+            if dir.is_some() && base.contains_key(key) && !set.scope(Scope::Command).contains_key(key) {
+                warnings.push(WarningJson {
+                    code: "duplicate_across_scopes",
+                    key: key.to_string(),
+                    scope: Scope::Global,
+                    message: format!(
+                        "{key} is defined in both scopes{within}; the command one wins in command position"
+                    ),
+                    path: None,
+                    dir: dir.map(str::to_owned),
+                });
+            }
         }
     }
     warnings

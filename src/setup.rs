@@ -171,7 +171,7 @@ pub fn setup(write: bool, json: bool, p: Paint) -> Result<(), Error> {
     let mut out = if created {
         Status::Pass.line(p, &format!("created {cfg} with commented examples"), None)
     } else {
-        let n = ui::count(config.abbrs.len(), "abbreviation");
+        let n = ui::count(config.len(), "abbreviation");
         Status::Skip.line(p, &format!("{cfg} exists with {n}"), None)
     };
     out += &match state {
@@ -301,7 +301,7 @@ fn check_cache(config: &Config, cache: &Path) -> (Check, Option<String>) {
     }
     if zsh::file_id(&running) == zsh::file_id(&bin) {
         let sync = zsh::Sync { cache, identity: &identity };
-        let want = zsh::script(&config.abbrs, &config.options, Some(&sync));
+        let want = zsh::script(&config.abbrs, &config.dirs, &config.options, Some(&sync));
         if zsh::generation(&want) != Some(have.as_str()) {
             let message = format!("{} does not match the config", cache.display());
             return (Check::new("cache", Status::Fail, message, Some(format!("run `{rebuild}`"))), None);
@@ -328,8 +328,7 @@ pub fn doctor(json: bool, p: Paint) -> ExitCode {
             Some(c)
         }
         Ok(c) => {
-            let message =
-                format!("{} parses: {}", c.path.display(), ui::count(c.abbrs.len(), "abbreviation"));
+            let message = format!("{} parses: {}", c.path.display(), ui::count(c.len(), "abbreviation"));
             checks.push(Check::new("config", Status::Pass, message, None));
             Some(c)
         }
@@ -481,7 +480,8 @@ mod tests {
 
     #[test]
     fn example_config_parses_to_nothing() {
-        let (abbrs, options, _) = config::parse(Path::new("c.toml"), EXAMPLE_CONFIG).unwrap();
+        let config::Parsed { abbrs, options, .. } =
+            config::parse(Path::new("c.toml"), EXAMPLE_CONFIG).unwrap();
         assert_eq!((abbrs.len(), options), (0, config::Options::default()));
         let uncommented: String = EXAMPLE_CONFIG
             .lines()
@@ -489,7 +489,7 @@ mod tests {
             .filter(|l| l.starts_with('[') || l.contains(" = "))
             .map(|l| format!("{l}\n"))
             .collect();
-        let (abbrs, options, _) = config::parse(Path::new("c.toml"), &uncommented).unwrap();
+        let config::Parsed { abbrs, options, .. } = config::parse(Path::new("c.toml"), &uncommented).unwrap();
         assert_eq!(abbrs.len(), 3);
         assert!(abbrs.get(Scope::Global, &Key::parse("G").unwrap()).is_some());
         assert!(options.highlight_pending.is_some());
