@@ -27,5 +27,7 @@ Key facts:
 
 ## Optional
 
+- [Website](https://paveg.github.io/abx/): Landing page with demos
+- [llms-full.txt](https://paveg.github.io/abx/llms-full.txt): README and every docs page in one file
 - [Releases](https://github.com/paveg/abx/releases): Changelog and prebuilt archives for Linux and macOS
 - [Source](https://github.com/paveg/abx): Repository
