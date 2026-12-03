@@ -251,8 +251,8 @@ impl AbbrSet {
     }
 }
 
-#[cfg(test)]
 impl Expansion {
+    /// The text with the cursor marker removed.
     pub fn text(&self) -> &str {
         &self.text
     }

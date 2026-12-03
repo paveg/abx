@@ -4,6 +4,7 @@ mod error;
 mod import;
 mod line;
 mod setup;
+mod suggest;
 mod ui;
 mod zsh;
 mod zshrc;
@@ -95,6 +96,21 @@ enum Cmd {
     Check,
     /// Print the JSON Schema of the config file
     Schema,
+    /// Suggest abbreviations from zsh history, ranked by the keystrokes they save
+    Suggest {
+        /// The history file; $HISTFILE when exported, else ${ZDOTDIR:-$HOME}/.zsh_history
+        file: Option<PathBuf>,
+        /// Show at most N suggestions
+        #[arg(long, value_name = "N", default_value_t = 20,
+            value_parser = clap::value_parser!(u64).range(1..))]
+        limit: u64,
+        /// Leave out commands used fewer than N times
+        #[arg(long, value_name = "N", default_value_t = 3)]
+        min_count: usize,
+        /// Print `abx add` commands to copy instead of a table
+        #[arg(long)]
+        commands: bool,
+    },
     /// Import abbreviations from another tool
     Import {
         #[command(subcommand)]
@@ -347,6 +363,9 @@ fn run(cmd: Cmd, json: bool, p: Paint) -> Result<ExitCode, Error> {
             let input = read_input(file.as_deref())?;
             import(import::parse(format, &input)?, opts, json, p)
         }
+        Cmd::Suggest { file, limit, min_count, commands } => {
+            suggest(file, limit, min_count, commands, json, p)
+        }
         Cmd::Setup { write } => setup::setup(write, json, p),
         Cmd::Doctor => return Ok(setup::doctor(json, p)),
     };
@@ -434,6 +453,97 @@ fn init(output: Option<PathBuf>, print_loader: bool, json: bool) -> Result<(), E
         write_stdout(&to_json(&report));
     }
     Ok(())
+}
+
+/// `$HISTFILE` when the shell exports it, else `${ZDOTDIR:-$HOME}/.zsh_history`.
+fn history_path() -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    var("HISTFILE").or_else(|| Some(var("ZDOTDIR").or_else(|| var("HOME"))?.join(".zsh_history")))
+}
+
+#[derive(Serialize)]
+struct SuggestionJson {
+    key: String,
+    expand: String,
+    count: usize,
+    saved: usize,
+}
+
+fn suggest(
+    file: Option<PathBuf>,
+    limit: u64,
+    min_count: usize,
+    commands: bool,
+    json: bool,
+    p: Paint,
+) -> Result<(), Error> {
+    let history = file.or_else(history_path).ok_or(Error::NoHistoryPath)?;
+    let bytes = std::fs::read(&history).map_err(|source| Error::Io { path: history.clone(), source })?;
+    let entries = suggest::parse_history(&bytes);
+    let config = Config::load(config::default_path()?)?;
+    let path_dirs: Vec<PathBuf> =
+        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let mut found =
+        suggest::suggest(&entries, &config.abbrs, min_count, |k| find_executable(&path_dirs, k).is_some());
+    found.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    let rows: Vec<SuggestionJson> = found
+        .iter()
+        .map(|s| SuggestionJson {
+            key: s.key.to_string(),
+            expand: s.expansion.to_raw(),
+            count: s.count,
+            saved: s.saved,
+        })
+        .collect();
+    let report = json!({"history": history, "entries": entries.len(), "suggestions": rows});
+    emit(json, &report, || {
+        if commands {
+            rows.iter().map(|r| format!("abx add {} {}\n", zsh::word(&r.key), zsh::word(&r.expand))).collect()
+        } else {
+            suggest_human(&history, entries.len(), &rows, p)
+        }
+    });
+    Ok(())
+}
+
+/// `abx suggest` for people: one row per suggestion, then how to add one.
+fn suggest_human(history: &Path, entries: usize, rows: &[SuggestionJson], p: Paint) -> String {
+    let n = ui::count(entries, "command");
+    if rows.is_empty() {
+        return format!("no suggestions from {n} in {}\n", history.display());
+    }
+    let key_w = rows.iter().map(|r| ui::width(&r.key)).max().unwrap_or(0).max(3);
+    let count_w = rows.iter().map(|r| r.count.to_string().len()).max().unwrap_or(0).max(5);
+    let saved_w = rows.iter().map(|r| r.saved.to_string().len()).max().unwrap_or(0).max(5);
+    let mut out = String::new();
+    let header = format!("{:key_w$}  {:>count_w$}  {:>saved_w$}  expansion", "key", "uses", "saved");
+    let _ = writeln!(out, "{}", p.paint(BOLD, header));
+    for r in rows {
+        let pad = key_w - ui::width(&r.key);
+        let _ = writeln!(
+            out,
+            "{}{:pad$}  {:>count_w$}  {:>saved_w$}  {}",
+            p.paint(KEY, &r.key),
+            "",
+            r.count,
+            r.saved,
+            ui::raw_expansion(&r.expand, p)
+        );
+    }
+    let first = &rows[0];
+    let add = format!("abx add {} {}", zsh::word(&first.key), zsh::word(&first.expand));
+    let _ = writeln!(
+        out,
+        "\n{}",
+        p.paint(ui::DIM, format!("from {n} in {}; saved counts characters", history.display()))
+    );
+    let _ = writeln!(
+        out,
+        "{} {}, or list them with --commands",
+        p.paint(ui::DIM, "add one with"),
+        p.paint(BOLD, add)
+    );
+    out
 }
 
 fn read_input(file: Option<&Path>) -> Result<String, Error> {

@@ -39,6 +39,7 @@ impl Env {
             "_abx_pid",
             "_abx_exe",
             "NO_COLOR",
+            "HISTFILE",
         ] {
             cmd.env_remove(var);
         }
@@ -297,6 +298,61 @@ fn check_warns_about_shadowed_commands_and_cross_scope_duplicates() {
         .collect();
     assert_eq!(codes, [("shadows_command", "mytool"), ("duplicate_across_scopes", "x")]);
     assert_eq!(r["warnings"][0]["path"], json!(exe));
+}
+
+#[test]
+fn suggest_ranks_history_and_prints_add_commands() {
+    let env = Env::new();
+    // Extended and plain lines, a multi-line entry, and a metafied "日" (E6 97 A5).
+    let mut history = Vec::new();
+    for i in 0..5 {
+        history.extend(format!(": 170000000{i}:0;git commit -m \"change {i}\"\n").bytes());
+    }
+    history.extend(b"docker compose up -d\n".repeat(3));
+    history.extend(b"for f in a b\\\ndo echo $f\\\ndone\n");
+    for _ in 0..3 {
+        history.extend(b"git status\n");
+        history.extend([b"echo \xe6".as_slice(), &[0x83, 0x97 ^ 32], b"\xa5 x\n"].concat());
+    }
+    fs::write(env.dir.path().join(".zsh_history"), &history).unwrap();
+    env.json(&["add", "gs", "git status"], 0);
+
+    // No program on PATH, so no proposed key is taken by one.
+    let out = env.cmd(&["--json", "suggest"]).env("PATH", env.dir.path()).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["history"], json!(env.dir.path().join(".zsh_history")));
+    assert_eq!(r["entries"], 15);
+    let rows: Vec<(&str, &str, u64, u64)> = r["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            let f = |k: &str| s[k].as_u64().unwrap();
+            (s["key"].as_str().unwrap(), s["expand"].as_str().unwrap(), f("count"), f("saved"))
+        })
+        .collect();
+    // `git status` is already in the config. Equal savings sort by expansion.
+    assert_eq!(
+        rows,
+        [
+            ("dcud", "docker compose up -d", 3, 45),
+            ("gcm", "git commit -m", 5, 45),
+            ("ex", "echo 日 x", 3, 15)
+        ]
+    );
+
+    let (out, _) = env.human(&["suggest", "--commands", "--limit", "2"], 0);
+    assert_eq!(out, "abx add dcud 'docker compose up -d'\nabx add gcm 'git commit -m'\n");
+    let (out, _) = env.human(&["suggest", "--min-count", "4"], 0);
+    assert!(out.starts_with("key   uses  saved  expansion\ngcm      5     45  git commit -m\n"), "{out}");
+
+    let other = env.dir.path().join("other_history");
+    fs::write(&other, "ls\n").unwrap();
+    let (out, _) = env.human(&["suggest", other.to_str().unwrap()], 0);
+    assert!(out.starts_with("no suggestions from 1 command in "), "{out}");
+    let r = env.json(&["suggest", "missing"], 1);
+    assert_eq!(r["error"]["code"], "io");
 }
 
 #[test]
