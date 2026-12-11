@@ -17,6 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0  # the changelog reads the commits since the previous tag
       # abx --version prints the version in Cargo.toml, so a tag that differs would mislabel it.
       - name: Check that the tag matches Cargo.toml
