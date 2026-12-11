@@ -2,10 +2,16 @@ version: 2
 updates:
   # Actions are pinned to commit SHAs; Dependabot moves the SHA and its version comment together.
   - package-ecosystem: github-actions
+    # New releases wait 7 days (security updates do not), so a compromised release is caught first.
+    cooldown:
+      default-days: 7
     directories: ["/", "/.github/actions/*"]
     schedule:
       interval: weekly
   - package-ecosystem: cargo
+    # New releases wait 7 days (security updates do not), so a compromised release is caught first.
+    cooldown:
+      default-days: 7
     directory: /
     schedule:
       interval: weekly
